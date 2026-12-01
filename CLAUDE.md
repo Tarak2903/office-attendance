@@ -1,0 +1,182 @@
+# CLAUDE.md — Office Attendance App (Angular + Python Lambda on AWS)
+
+This file is Claude Code's standing brief for this repository. Read it fully before doing
+anything. The phased slash commands in `.claude/commands/` drive the build; `/build-all`
+runs every phase in order.
+
+---
+
+## 1. What we are building
+
+An office attendance web app.
+
+1. **Login with mandatory MFA**
+   - Factor 1: username (user_id) + password.
+   - Factor 2: **Authenticator app (TOTP, RFC 6238)** — works with Google Authenticator,
+     Microsoft Authenticator, Authy, 2FAS, etc. No vendor SDK is needed: Cognito generates the
+     secret, the app shows a QR code, the user's authenticator app produces 6-digit codes.
+   - Email OTP and SMS are deliberately NOT used (they are not free). Do not add them.
+   - Users can re-enrol a new phone from Settings; an admin can reset a user's authenticator
+     if they lose their phone (`scripts/reset-mfa.sh`).
+   - No self sign-up. An admin creates users (office app). New users get a temporary
+     password by email and must set a new one on first login.
+2. **Attendance**: after login, a user can **Sign In** (start of day) and **Sign Out**
+   (end of day) — one of each per calendar day, timestamped by the server, never the browser.
+   Users see today's status and their history. Users in the `admins` group see a
+   per-day report for everyone.
+3. **Hosting**: Angular frontend on S3, Python backend on AWS Lambda, deployed with
+   GitHub Actions → AWS CodeBuild.
+
+---
+
+## 2. Architecture (do not change without asking the user)
+
+| Concern | Service | Notes |
+|---|---|---|
+| Auth + MFA | **Amazon Cognito User Pool**, `UserPoolTier: ESSENTIALS` (10,000 MAU/month free, no expiry) | `MfaConfiguration: ON`, `EnabledMfas: [SOFTWARE_TOKEN_MFA]` only. No SMS, no email MFA. |
+| Emails (invites, password reset) | **Cognito default email** (`EmailSendingAccount: COGNITO_DEFAULT`) | Free; limited to ~50 emails/day, plenty for invites/resets. No SES. |
+| API | **Lambda Function URL behind CloudFront** at path `/api/*` (NOT API Gateway — it is not in AWS's always-free list) | Same origin as the site, so no CORS. Lambda verifies the Cognito JWT itself (PyJWT + JWKS, cached). CloudFront adds a secret `X-Origin-Verify` header; Lambda rejects requests without it. Reserved concurrency (e.g. 10) caps abuse. |
+| Backend | **AWS Lambda, Python 3.13, arm64**, boto3 + `PyJWT[crypto]` only | Deployed with **AWS SAM** (`sam build --use-container` or arm64-compatible wheels for `cryptography`). |
+| Data | **DynamoDB, PROVISIONED mode, 5 RCU / 5 WCU** (table + GSI combined ≤ 25 each) | Always-free covers provisioned capacity, not on-demand. Table `Attendance`: PK `userId` (Cognito `sub`), SK `workDate` (YYYY-MM-DD in office TZ). GSI `byDate`: PK `workDate`, SK `userId`. No PITR (it is billed). |
+| Frontend | **Angular** (latest stable, standalone components, signals) + **aws-amplify v6 (Auth only)** | Built in CI, uploaded to a **private S3 bucket**. |
+| Frontend delivery | **CloudFront with Origin Access Control** in front of the S3 bucket | See §2.1. |
+| CI | **GitHub Actions** | Lint + tests on every PR. On push to `main`: authenticate to AWS via **OIDC** (no stored AWS keys), upload source to S3, start CodeBuild, stream its result. |
+| CD | **AWS CodeBuild** running `buildspec.yml` | `sam build && sam deploy`, then `ng build`, `s3 sync`, CloudFront invalidation. |
+| One-time bootstrap | `infra/bootstrap.yaml` (CloudFormation) | GitHub OIDC provider, GitHub deploy role, CodeBuild project + role, artifacts bucket, budget alarm. Deployed once from the developer's machine. |
+
+### 2.1 Why CloudFront in front of S3
+S3 "static website hosting" endpoints are **HTTP only**. This app sends passwords and
+tokens, so it must be served over HTTPS. We keep the site in S3 (as the user asked) but
+serve it through CloudFront (free allowance covers this). **Do not** enable public S3
+website hosting unless the user explicitly asks for it after being told about the HTTP-only
+limitation.
+
+### 2.2 Free-tier guardrails (hard rules)
+Every resource must sit inside an AWS **always-free** allowance:
+- Cognito Essentials (10,000 MAU/month free), Lambda (1M requests/month), DynamoDB provisioned
+  ≤ 25 RCU/WCU and ≤ 25 GB, CloudFront (use the Free flat-rate plan if offered), CodeBuild
+  `BUILD_GENERAL1_SMALL` or `arm1.small` only (100 build minutes/month free).
+- Not allowed: API Gateway, NAT gateways, VPCs, WAF add-ons, PITR, provisioned concurrency,
+  SMS, X-Ray, custom domains with paid certificates/Route 53 hosted zones, DynamoDB on-demand.
+- No SES and no third-party email service: the user chose authenticator-app-only MFA to stay at $0.
+- Keep CodeBuild fast (npm cache in S3 artifacts bucket, skip unchanged frontend) so a deploy
+  stays under ~5 minutes; warn the user if monthly usage approaches 100 minutes.
+- Log retention 7 days. Frontend build artifacts only; keep the bucket tiny.
+
+### 2.3 Region and time zone
+- Default region: value of `AWS_REGION` in `project.env` (suggested `ap-south-1`).
+- `OFFICE_TZ` (default `Asia/Kolkata`) decides which calendar day a sign-in belongs to.
+  Use `zoneinfo`, never naive datetimes. Store timestamps as ISO-8601 UTC.
+
+---
+
+## 3. Repository layout (target)
+
+```
+.
+├── CLAUDE.md
+├── project.env              # non-secret config filled in by the user (gitignored copy of project.env.example)
+├── buildspec.yml            # CodeBuild
+├── .github/workflows/
+│   ├── ci.yml               # PR checks
+│   └── deploy.yml           # main → OIDC → CodeBuild
+├── infra/
+│   ├── bootstrap.yaml       # one-time CI/CD + budget stack
+│   ├── template.yaml        # SAM app stack (Cognito, API, Lambda, DynamoDB, S3, CloudFront)
+│   └── samconfig.toml
+├── backend/
+│   ├── src/attendance/      # handlers, service, repository, time utils, http responses
+│   ├── tests/               # pytest + moto
+│   └── requirements-dev.txt
+├── frontend/                # Angular workspace
+└── scripts/
+    ├── preflight.sh
+    ├── create-user.sh       # admin creates an employee
+    ├── reset-mfa.sh         # admin resets a lost authenticator
+    ├── write-frontend-config.sh
+    └── e2e_smoke.py         # full login+MFA+attendance smoke test with a throwaway user
+```
+
+---
+
+## 4. Backend contract
+
+All routes live under `/api` on the CloudFront domain and require a valid Cognito **access
+token** (`Authorization: Bearer …`). The Lambda validates signature (JWKS from the pool's
+issuer URL, cached per container), `iss`, `exp`, `token_use == "access"` and `client_id`.
+The user identity comes **only** from the verified claims (`sub`, `username`, `cognito:groups`) —
+never from the request body or query string. A tiny router in `handlers.py` dispatches by
+method + path (Function URL event format = API Gateway payload v2).
+
+| Method | Path | Behaviour |
+|---|---|---|
+| GET | `/attendance/today` | Today's record for caller or `{status:"NOT_SIGNED_IN"}` |
+| POST | `/attendance/sign-in` | Conditional put (`attribute_not_exists(userId)`). 201 on success, **409** if already signed in today. |
+| POST | `/attendance/sign-out` | Conditional update (`attribute_exists(signInAt) AND attribute_not_exists(signOutAt)`). Sets `signOutAt`, `workedMinutes`. 200, **409** if not signed in or already signed out. |
+| GET | `/attendance/history?from=YYYY-MM-DD&to=YYYY-MM-DD` | Caller's records, max 62-day range, validated. |
+| GET | `/admin/attendance?date=YYYY-MM-DD` | 403 unless `admins` in `cognito:groups`. Queries GSI `byDate`. |
+
+Item shape: `userId, workDate, username, signInAt, signOutAt?, workedMinutes?, tz, createdAt`.
+Errors are JSON `{ "error": { "code": "...", "message": "..." } }`. No stack traces to clients.
+Lambda IAM: only `GetItem/PutItem/UpdateItem/Query` on the table (and its GSI for the admin function).
+
+---
+
+## 5. Frontend contract
+
+Routes: `/login`, `/mfa` (setup + challenge), `/new-password`, `/dashboard`, `/history`,
+`/settings`, `/admin` (admins only). Functional route guards for auth and admin.
+
+The login flow is a small state machine over Amplify v6 `signIn` / `confirmSignIn`
+`nextStep.signInStep` values. Handle at least:
+`CONFIRM_SIGN_IN_WITH_NEW_PASSWORD_REQUIRED`, `CONTINUE_SIGN_IN_WITH_MFA_SETUP_SELECTION`,
+`CONTINUE_SIGN_IN_WITH_TOTP_SETUP` (show QR from `totpSetupDetails.getSetupUri(appName)`
+rendered with the `qrcode` package, plus the secret as text), `CONFIRM_SIGN_IN_WITH_TOTP_CODE`,
+`DONE`. (With only TOTP enabled, Cognito may still return
+`CONTINUE_SIGN_IN_WITH_MFA_SETUP_SELECTION` — if so, auto-select TOTP without showing a choice.) **Check the current Amplify docs** for exact step
+names before coding; if they differ, follow the docs and update this file.
+
+Runtime config: the app loads `/config.json` at startup (`region`, `userPoolId`,
+`userPoolClientId`, `apiUrl` (always `/api`), `appName`, `officeTz`). It is generated at deploy time from
+stack outputs — never hard-code IDs in source.
+
+UI: clean, responsive, accessible (labels, focus states, keyboard). Dashboard shows a live
+clock, today's status, one primary button (Sign In → Sign Out → "Done for today").
+
+---
+
+## 6. Rules Claude must follow
+
+1. **Secrets**: Never ask the user to paste AWS keys, passwords or tokens into the chat.
+   AWS access comes from the user's own `aws configure` / `aws sso login` profile; GitHub
+   from `gh auth login`. Never write credentials to files, logs, or commits. Never read `~/.aws`.
+2. **Config** lives in `project.env` (non-secret). Source it in scripts; if a value is missing,
+   stop and tell the user exactly which line to fill.
+3. **Verify before acting**: run `aws sts get-caller-identity` and confirm the account ID and
+   region with the user once, at the start of preflight.
+4. **Docs drift**: AWS, Angular, Amplify and GitHub Actions change. When unsure about a
+   property name, runtime version, CodeBuild image or action version, check the official
+   docs (WebFetch) rather than guessing. Pin GitHub Actions to a major version.
+5. **Cost**: Only use services in §2 and obey §2.2. Keep the budget alarm. Before adding any
+   resource not already listed, check it is always-free and ask the user.
+6. **Destructive actions** (deleting stacks, buckets, users, tables, IAM roles; force-push;
+   rewriting git history) require the user's explicit confirmation in chat.
+7. **Quality gates** before every commit: `ruff check`, `pytest` (backend, ≥ 85% coverage on
+   `service` and `repository`), `ng lint`, `ng test --watch=false`, `ng build`, `sam validate --lint`.
+8. **Small commits** with clear messages, on a feature branch per phase, merged to `main`
+   via PR (`gh pr create` / `gh pr merge --squash`) once CI is green.
+9. After each phase, append a short entry to `docs/PROGRESS.md` (what was done, stack
+   outputs, anything the user must do) and tell the user in 2–4 lines.
+10. If something fails twice the same way, stop, explain the error plainly, and propose a fix
+    instead of looping.
+
+---
+
+## 7. Things only the human can do (Claude should prompt for these, at the right moment)
+
+- Create the AWS account, set up billing, and log in locally (`aws configure` or `aws sso login`).
+- `gh auth login` once.
+- Upgrade the AWS account from the Free plan to the Paid plan before the 6-month Free-plan end
+  date (always-free allowances continue; the app keeps costing $0 within them).
+- Scan the QR code with an authenticator app during the first real login.
+- Approve tool permissions Claude Code asks for.

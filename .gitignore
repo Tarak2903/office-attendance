@@ -1,0 +1,16 @@
+project.env
+.env
+*.pem
+.aws-sam/
+node_modules/
+dist/
+.angular/
+coverage/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.venv/
+frontend/public/config.json
+frontend/src/assets/config.json
+*.zip
+.claude/settings.local.json
