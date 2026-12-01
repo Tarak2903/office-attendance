@@ -16,3 +16,4 @@ frontend/src/assets/config.json
 .claude/settings.local.json
 backend/.build/
 .coverage
+frontend/.angular/

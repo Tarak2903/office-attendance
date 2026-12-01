@@ -1,0 +1,21 @@
+<a class="skip-link" href="#main">Skip to content</a>
+@if (auth.isSignedIn()) {
+  <header class="topbar">
+    <a class="brand" routerLink="/dashboard"><span aria-hidden="true">◷</span> {{ appName }}</a>
+    <nav aria-label="Main">
+      <a routerLink="/dashboard" routerLinkActive="active" ariaCurrentWhenActive="page">Today</a>
+      <a routerLink="/history" routerLinkActive="active" ariaCurrentWhenActive="page">History</a>
+      @if (auth.isAdmin()) {
+        <a routerLink="/admin" routerLinkActive="active" ariaCurrentWhenActive="page">Report</a>
+      }
+    </nav>
+    <div class="user-menu">
+      <span class="muted small user-name">{{ auth.user()?.username }}</span>
+      <a routerLink="/settings" routerLinkActive="active" ariaCurrentWhenActive="page">Settings</a>
+      <button type="button" class="btn btn-ghost btn-sm" (click)="signOut()">Sign out</button>
+    </div>
+  </header>
+}
+<div id="main" tabindex="-1" class="main">
+  <router-outlet />
+</div>

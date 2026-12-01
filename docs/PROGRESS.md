@@ -3,7 +3,7 @@
 ## Phase checklist
 - [x] Phase 0 — Preflight
 - [x] Phase 1 — Backend + SAM app stack + first admin
-- [ ] Phase 2 — Angular frontend
+- [x] Phase 2 — Angular frontend
 - [ ] Phase 3 — CI/CD (GitHub Actions OIDC → CodeBuild) + budget
 - [ ] Phase 4 — Smoke test, security review, runbook
 
@@ -36,3 +36,17 @@
   with the owner's confirmation.
 - Leftover, unused: SSM SecureString `/office-attendance/origin-verify-secret` (from the CloudFront design;
   free, harmless — can be deleted on request).
+
+## Phase 2 — Angular frontend (2026-12-01)
+- Angular 22.3 (standalone, signals, zoneless, Vitest) + aws-amplify 6.22 (Auth only) + qrcode.
+- Login state machine over Amplify `signInStep`: new password → TOTP setup (QR + copyable key; setup
+  selection auto-answers `TOTP`) → TOTP code → done. Pages: /login, /new-password, /mfa, /dashboard
+  (live clock, one primary button), /history, /admin (counts + CSV with formula-injection guard),
+  /settings (move to a new phone, change password). Guards: auth, admin, guest, pending-step.
+- Interceptor attaches the access token only to the configured API base URL; 401 → sign out.
+- Runtime `/config.json` from stack outputs (`scripts/write-frontend-config.sh`); `scripts/deploy-frontend.sh`
+  builds, injects the CSP `<meta>` (S3 websites can't send headers) and syncs to S3 with cache headers.
+- Gates: `ng lint` ✅, `ng test --no-watch` ✅ 43 tests, `ng build --configuration production` ✅ (~113 kB transferred).
+- Published to the FrontendUrl above. Clipboard copy has a non-HTTPS fallback; Amplify SRP uses only
+  `crypto.getRandomValues`, which works over HTTP.
+- Local `ng serve` against the real API isn't wired up (Function URL CORS only allows the S3 origin).
