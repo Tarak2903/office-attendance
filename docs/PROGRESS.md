@@ -5,7 +5,7 @@
 - [x] Phase 1 — Backend + SAM app stack + first admin
 - [x] Phase 2 — Angular frontend
 - [x] Phase 3 — CI/CD (GitHub Actions OIDC → CodeBuild) + budget
-- [ ] Phase 4 — Smoke test, security review, runbook
+- [x] Phase 4 — Smoke test, security review, runbook
 
 ## Phase 0 — Preflight (2026-12-01)
 - AWS account `053578820578`, region `ap-south-1`, profile `default` (confirmed by user).
@@ -76,3 +76,22 @@
   and the budget. CodeBuild project/role/log group and the artifacts bucket were removed. Repo variables
   are now AWS_REGION, AWS_DEPLOY_ROLE_ARN, PROJECT_NAME, OFFICE_TZ, SITE_URL. The pending CodeBuild
   quota request is harmless and can be ignored.
+
+## Phase 4 — Verification and hardening (2026-12-02)
+- `scripts/e2e_smoke.py` (live): **29/29 checks pass** — SRP password login → authenticator setup →
+  code-only re-login; every API rule (401/201/409/200/409/400/403, identity from token); CORS; lost-phone
+  reset (old password rejected, sessions revoked, new password + new QR forced); website, CSP meta,
+  config.json, deep links, bucket listing denied. Throwaway user + data always deleted.
+- Security review (subagent): 0 HIGH, 5 MEDIUM, 8 LOW. Fixed:
+  - MEDIUM deploy-role privilege escalation → IAM permissions boundary `office-attendance-lambda-boundary`
+    required on every role the deploy role creates/edits; only AWSLambdaBasicExecutionRole may be attached;
+    boundary removal denied. Lambda role verified carrying the boundary.
+  - MEDIUM third-party code with AWS creds → deploy.yml builds/packages before `configure-aws-credentials`;
+    Lambda deps hash-pinned (`backend/src/requirements.lock`, `--require-hashes`); deploy actions pinned to SHAs.
+  - MEDIUM token → account takeover → recovery `admin_only`, email changes need verification, access token 30 min.
+  - MEDIUM MFA reset left password valid → `reset-mfa.sh` also sets a one-time password + global sign-out.
+  - MEDIUM no throttle → token shape/size pre-check, JWKS refetch limited to once per 5 min on unknown kid,
+    emergency kill switch documented. CloudWatch alarms offered (new resource type → needs owner OK).
+  - LOW: narrowed site-bucket S3 actions, `persist-credentials: false`, anti-framing guard in main.ts.
+  - Accepted LOW: username in API logs (7-day retention, useful audit trail).
+- `docs/RUNBOOK.md`: URLs, user admin, lost phone, forgot password, deploy/rollback, logs, kill switch, cost, teardown.

@@ -2,6 +2,10 @@ name: Deploy
 
 # Merge to main -> GitHub Actions assumes the AWS deploy role via OIDC (no stored AWS keys)
 # and runs the same deploy scripts a developer runs locally.
+#
+# Supply-chain hygiene: every step that runs third-party code (npm install scripts, pip, the
+# Angular build) happens BEFORE AWS credentials exist in the job. Actions are pinned to commit
+# SHAs because this job can mint AWS credentials.
 on:
   push:
     branches: [main]
@@ -27,36 +31,45 @@ jobs:
       SAM_CLI_TELEMETRY: "0"
       NG_CLI_ANALYTICS: "false"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
-      - uses: aws-actions/setup-sam@v3
+      - uses: aws-actions/setup-sam@341eee193f458fa5aae5d52c94b0c5cf3a1c5a52 # v3
         with:
           use-installer: true
 
-      - uses: aws-actions/configure-aws-credentials@v6
+      # ---- no AWS credentials yet ----
+      - name: Build frontend
+        run: |
+          npm ci --prefix frontend --no-audit --no-fund
+          (cd frontend && npx ng build --configuration production)
+
+      - name: Package backend (hash-pinned arm64 wheels)
+        run: bash scripts/package-backend.sh
+
+      # ---- AWS credentials from here on: only our scripts, SAM and the AWS CLI run ----
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
           role-session-name: gh-deploy-${{ github.run_id }}
 
-      - name: Install frontend dependencies
-        run: npm ci --prefix frontend --no-audit --no-fund
-
       - name: Deploy backend (SAM)
-        run: bash scripts/deploy-backend.sh
+        run: bash scripts/deploy-backend.sh --skip-package
 
-      - name: Deploy frontend (S3 website)
-        run: bash scripts/deploy-frontend.sh
+      - name: Publish frontend (S3 website)
+        run: bash scripts/deploy-frontend.sh --skip-build
 
       - name: Summary
         run: |

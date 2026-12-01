@@ -3,7 +3,11 @@
 source "$(dirname "$0")/lib.sh"
 load_env PROJECT_NAME AWS_REGION OFFICE_TZ
 
-bash "$REPO_ROOT/scripts/package-backend.sh"
+# --skip-package: CI packages earlier, before AWS credentials are loaded.
+if [[ "${1:-}" != "--skip-package" ]]; then
+  bash "$REPO_ROOT/scripts/package-backend.sh"
+fi
+[[ -d "$REPO_ROOT/backend/.build/attendance" ]] || { echo "ERROR: backend not packaged" >&2; exit 1; }
 
 cd "$REPO_ROOT/infra"
 sam deploy \
