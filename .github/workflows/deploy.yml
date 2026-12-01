@@ -1,5 +1,7 @@
 name: Deploy
 
+# Merge to main -> GitHub Actions assumes the AWS deploy role via OIDC (no stored AWS keys)
+# and runs the same deploy scripts a developer runs locally.
 on:
   push:
     branches: [main]
@@ -7,7 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  id-token: write # OIDC token for AWS - no stored AWS keys
+  id-token: write
   contents: read
 
 concurrency:
@@ -20,10 +22,26 @@ jobs:
     timeout-minutes: 30
     env:
       AWS_REGION: ${{ vars.AWS_REGION }}
-      ARTIFACTS_BUCKET: ${{ vars.ARTIFACTS_BUCKET }}
-      CODEBUILD_PROJECT: ${{ vars.CODEBUILD_PROJECT }}
+      PROJECT_NAME: ${{ vars.PROJECT_NAME }}
+      OFFICE_TZ: ${{ vars.OFFICE_TZ }}
+      SAM_CLI_TELEMETRY: "0"
+      NG_CLI_ANALYTICS: "false"
     steps:
       - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: aws-actions/setup-sam@v3
+        with:
+          use-installer: true
 
       - uses: aws-actions/configure-aws-credentials@v6
         with:
@@ -31,40 +49,21 @@ jobs:
           aws-region: ${{ vars.AWS_REGION }}
           role-session-name: gh-deploy-${{ github.run_id }}
 
-      - name: Upload source
-        run: |
-          git archive --format=zip -o src.zip HEAD
-          aws s3 cp src.zip "s3://$ARTIFACTS_BUCKET/source/$GITHUB_SHA.zip" --only-show-errors
+      - name: Install frontend dependencies
+        run: npm ci --prefix frontend --no-audit --no-fund
 
-      - name: Run CodeBuild
+      - name: Deploy backend (SAM)
+        run: bash scripts/deploy-backend.sh
+
+      - name: Deploy frontend (S3 website)
+        run: bash scripts/deploy-frontend.sh
+
+      - name: Summary
         run: |
-          BUILD_ID=$(aws codebuild start-build \
-            --project-name "$CODEBUILD_PROJECT" \
-            --source-type-override S3 \
-            --source-location-override "$ARTIFACTS_BUCKET/source/$GITHUB_SHA.zip" \
-            --query build.id --output text)
-          echo "Started $BUILD_ID"
-          while true; do
-            sleep 15
-            read -r STATUS PHASE < <(aws codebuild batch-get-builds --ids "$BUILD_ID" \
-              --query 'builds[0].[buildStatus,currentPhase]' --output text)
-            echo "$(date -u +%H:%M:%S) $STATUS $PHASE"
-            [[ "$STATUS" != "IN_PROGRESS" ]] && break
-          done
-          if [[ "$STATUS" != "SUCCEEDED" ]]; then
-            read -r GROUP STREAM < <(aws codebuild batch-get-builds --ids "$BUILD_ID" \
-              --query 'builds[0].logs.[groupName,streamName]' --output text)
-            echo "::group::Last 100 log lines"
-            aws logs get-log-events --log-group-name "$GROUP" --log-stream-name "$STREAM" \
-              --limit 100 --start-from-head false --query 'events[].message' --output text
-            echo "::endgroup::"
-            echo "::error::CodeBuild finished with $STATUS"
-            exit 1
-          fi
           {
             echo "### Deployed ✅"
             echo ""
             echo "App: ${{ vars.SITE_URL }}"
             echo ""
-            echo "Commit: \`$GITHUB_SHA\` · Build: \`$BUILD_ID\`"
+            echo "Commit: \`$GITHUB_SHA\`"
           } >> "$GITHUB_STEP_SUMMARY"

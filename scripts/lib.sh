@@ -7,7 +7,7 @@ export MSYS_NO_PATHCONV=1
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && (pwd -W 2>/dev/null || pwd))"
 
 load_env() {
-  # In CodeBuild the values arrive as environment variables; locally they come from project.env.
+  # In GitHub Actions the values arrive as environment variables; locally from project.env.
   if [[ -f "$REPO_ROOT/project.env" ]]; then
     set -a
     # shellcheck disable=SC1091
@@ -22,9 +22,9 @@ load_env() {
     fi
   done
   [[ $missing -eq 0 ]] || exit 1
-  # Only pass --profile when a profile is configured (CodeBuild uses its role instead).
+  # Only pass --profile when a profile is configured (CI uses OIDC credentials instead).
   AWS_PROFILE_ARGS=()
-  if [[ -n "${AWS_PROFILE:-}" && -z "${CODEBUILD_BUILD_ID:-}" ]]; then
+  if [[ -n "${AWS_PROFILE:-}" && -z "${CI:-}" ]]; then
     AWS_PROFILE_ARGS=(--profile "$AWS_PROFILE")
   fi
   export AWS_REGION AWS_DEFAULT_REGION="${AWS_REGION:-}"

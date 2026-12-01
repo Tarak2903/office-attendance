@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds backend/.build: our code + runtime deps as Lambda python3.13 / arm64 wheels.
 # Works on any OS (no Docker, no matching local Python needed) because pip downloads
-# the Linux aarch64 wheels explicitly. Used both locally and in CodeBuild.
+# the Linux aarch64 wheels explicitly. Used both locally and in GitHub Actions.
 source "$(dirname "$0")/lib.sh"
 
 OUT="$REPO_ROOT/backend/.build"

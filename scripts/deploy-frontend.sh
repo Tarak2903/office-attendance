@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the Angular app against the deployed stack and publish it to the S3 website bucket.
-# Same script locally and in CodeBuild. Usage: scripts/deploy-frontend.sh [--skip-build]
+# Same script locally and in GitHub Actions. Usage: scripts/deploy-frontend.sh [--skip-build]
 source "$(dirname "$0")/lib.sh"
 load_env PROJECT_NAME AWS_REGION OFFICE_TZ
 
