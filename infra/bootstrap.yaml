@@ -38,6 +38,27 @@ Resources:
       Url: https://token.actions.githubusercontent.com
       ClientIdList: [sts.amazonaws.com]
 
+  # Ceiling for every role the app stack creates (the Lambda's execution role). Even if a template
+  # attached AdministratorAccess, the effective permissions could never exceed this.
+  LambdaBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub ${ProjectName}-lambda-boundary
+      Description: Permissions boundary for roles created by the app stack
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AttendanceTableOnly
+            Effect: Allow
+            Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:Query]
+            Resource:
+              - !Sub arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ProjectName}-Attendance
+              - !Sub arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ProjectName}-Attendance/index/*
+          - Sid: OwnLogsOnly
+            Effect: Allow
+            Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents]
+            Resource: !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ProjectName}-*
+
   GitHubDeployRole:
     Type: AWS::IAM::Role
     Properties:
@@ -126,27 +147,70 @@ Resources:
                   - cognito-idp:TagResource
                   - cognito-idp:UntagResource
                 Resource: !Sub arn:${AWS::Partition}:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/*
-              - Sid: SiteBucket
+              - Sid: SiteBucketConfig # what CloudFormation needs to manage the bucket
                 Effect: Allow
-                Action: s3:*
-                Resource:
-                  - !Sub arn:${AWS::Partition}:s3:::${ProjectName}-site-${AWS::AccountId}
-                  - !Sub arn:${AWS::Partition}:s3:::${ProjectName}-site-${AWS::AccountId}/*
-              - Sid: LambdaRole
+                Action:
+                  - s3:CreateBucket
+                  - s3:GetBucket*
+                  - s3:PutBucketWebsite
+                  - s3:PutBucketPolicy
+                  - s3:DeleteBucketPolicy
+                  - s3:PutBucketPublicAccessBlock
+                  - s3:PutBucketOwnershipControls
+                  - s3:PutEncryptionConfiguration
+                  - s3:GetEncryptionConfiguration
+                  - s3:PutBucketTagging
+                  - s3:ListBucket
+                Resource: !Sub arn:${AWS::Partition}:s3:::${ProjectName}-site-${AWS::AccountId}
+              - Sid: SiteBucketObjects # aws s3 sync --delete
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+                Resource: !Sub arn:${AWS::Partition}:s3:::${ProjectName}-site-${AWS::AccountId}/*
+              # IAM: the deploy role may only create/modify roles that carry the Lambda permissions
+              # boundary below, so a malicious template cannot mint an admin role.
+              - Sid: LambdaRoleReadAndCleanup
                 Effect: Allow
                 Action:
                   - iam:GetRole
-                  - iam:CreateRole
                   - iam:DeleteRole
                   - iam:UpdateAssumeRolePolicy
                   - iam:GetRolePolicy
-                  - iam:PutRolePolicy
                   - iam:DeleteRolePolicy
-                  - iam:AttachRolePolicy
                   - iam:DetachRolePolicy
+                  - iam:ListRolePolicies
+                  - iam:ListAttachedRolePolicies
                   - iam:TagRole
                   - iam:UntagRole
                 Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ProjectName}-app-*
+              - Sid: LambdaRoleWriteOnlyWithBoundary
+                Effect: Allow
+                Action:
+                  - iam:CreateRole
+                  - iam:PutRolePolicy
+                  - iam:PutRolePermissionsBoundary
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ProjectName}-app-*
+                Condition:
+                  StringEquals:
+                    iam:PermissionsBoundary: !Ref LambdaBoundary
+              - Sid: AttachOnlyLambdaBasicExecution
+                Effect: Allow
+                Action: iam:AttachRolePolicy
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ProjectName}-app-*
+                Condition:
+                  StringEquals:
+                    iam:PermissionsBoundary: !Ref LambdaBoundary
+                  ArnEquals:
+                    iam:PolicyARN: !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+              - Sid: NeverRemoveBoundaryOrTouchIt
+                Effect: Deny
+                Action:
+                  - iam:DeleteRolePermissionsBoundary
+                  - iam:CreatePolicyVersion
+                  - iam:DeletePolicy
+                  - iam:SetDefaultPolicyVersion
+                Resource:
+                  - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/*
+                  - !Ref LambdaBoundary
               - Sid: PassLambdaRoleToLambdaOnly
                 Effect: Allow
                 Action: iam:PassRole
@@ -210,3 +274,5 @@ Resources:
 Outputs:
   DeployRoleArn:
     Value: !GetAtt GitHubDeployRole.Arn
+  LambdaBoundaryArn:
+    Value: !Ref LambdaBoundary

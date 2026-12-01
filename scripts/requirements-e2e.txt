@@ -1,0 +1,4 @@
+boto3>=1.35
+pycognito>=2024.5
+pyotp>=2.9
+requests>=2.32
