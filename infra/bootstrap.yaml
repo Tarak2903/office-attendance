@@ -9,10 +9,12 @@ Parameters:
   ProjectName:
     Type: String
     AllowedPattern: "^[a-z][a-z0-9-]{2,30}$"
-  GitHubOwner:
+  GitHubSubjectPrefix:
     Type: String
-  GitHubRepo:
-    Type: String
+    Description: >-
+      OIDC sub prefix GitHub issues for this repo. New repos use the immutable form
+      repo:OWNER@OWNER_ID/REPO@REPO_ID (rename-proof); scripts/deploy-bootstrap.sh reads it from
+      GET /repos/{owner}/{repo}/actions/oidc/customization/sub.
   OfficeTz:
     Type: String
     Default: Asia/Kolkata
@@ -111,7 +113,7 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubOwner}/${GitHubRepo}:ref:refs/heads/main
+                token.actions.githubusercontent.com:sub: !Sub ${GitHubSubjectPrefix}:ref:refs/heads/main
       Policies:
         - PolicyName: start-deploy-build
           PolicyDocument:

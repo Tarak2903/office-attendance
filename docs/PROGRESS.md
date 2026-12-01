@@ -63,3 +63,10 @@
 - `ci.yml` (PRs: backend / frontend / infra jobs, no AWS access) and `deploy.yml` (main → OIDC → zip to S3
   → CodeBuild → poll; skips docs-only changes to save build minutes).
 - **You must:** confirm the AWS Budgets subscription email if one arrives.
+- Fix: GitHub now issues **immutable OIDC subjects** for new repos
+  (`repo:Tarak2903@194971807/office-attendance@1479655399:ref:refs/heads/main`). The deploy role trusts
+  exactly that (rename-proof); `scripts/deploy-bootstrap.sh` reads the prefix from GitHub's API.
+- **Blocker (AWS side):** this new account's CodeBuild quota "Concurrently running builds for
+  Linux/Small" is 0 (AWS default is 1), so `StartBuild` fails. Requested an increase to 1 via Service
+  Quotas on 2026-12-01 (request `f20b7ce6748841f78bf378b728195735yh2IRrm0`, PENDING). Until approved,
+  deploy from a laptop with `scripts/deploy-backend.sh && scripts/deploy-frontend.sh`.
