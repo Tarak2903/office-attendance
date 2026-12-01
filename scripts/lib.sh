@@ -4,7 +4,7 @@ set -euo pipefail
 # Git Bash on Windows rewrites args like /proj/param into C:/Program Files/Git/...; stop that.
 export MSYS_NO_PATHCONV=1
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && (pwd -W 2>/dev/null || pwd))"
 
 load_env() {
   # In CodeBuild the values arrive as environment variables; locally they come from project.env.

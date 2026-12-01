@@ -1,9 +1,10 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >-
-  Office attendance app - Cognito (authenticator-app MFA), Lambda Function URL behind
-  CloudFront, DynamoDB (provisioned, free tier), Angular site in private S3 via CloudFront OAC.
-  Everything here is chosen to stay inside AWS always-free allowances (see CLAUDE.md 2.2).
+  Office attendance app - Cognito (authenticator-app MFA), Python Lambda behind a Function URL
+  (HTTPS, CORS locked to the site), DynamoDB (provisioned, free tier), Angular site on S3 static
+  website hosting. Everything stays inside AWS always-free allowances (see CLAUDE.md 2.2).
+  NOTE: S3 website endpoints are HTTP only - an accepted trade-off chosen by the owner (CLAUDE.md 2.1).
 
 Parameters:
   ProjectName:
@@ -13,11 +14,17 @@ Parameters:
   OfficeTz:
     Type: String
     Default: Asia/Kolkata
-  OriginVerifySecret:
-    Type: String
-    NoEcho: true
-    MinLength: 32
-    Description: Shared secret CloudFront sends to the Lambda in X-Origin-Verify. Kept in SSM, never in git.
+  ReservedConcurrency:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    Description: >-
+      Reserved concurrency cap for the API (0 = don't reserve). New accounts have a total Lambda
+      concurrency of 10 and AWS keeps 10 unreserved, so reserving is impossible there; the account
+      limit itself then caps the function at 10. Set e.g. 10 once the account quota is raised.
+
+Conditions:
+  ReserveConcurrency: !Not [!Equals [!Ref ReservedConcurrency, 0]]
 
 Globals:
   Function:
@@ -27,6 +34,40 @@ Globals:
     Timeout: 10
 
 Resources:
+  # ---------------------------------------------------------------- Frontend (S3 website)
+  FrontendBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub ${ProjectName}-site-${AWS::AccountId}
+      WebsiteConfiguration:
+        IndexDocument: index.html
+        ErrorDocument: index.html # SPA deep links (served with a 404 status, renders fine)
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: false # the bucket policy below makes objects publicly readable
+        RestrictPublicBuckets: false
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  FrontendBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FrontendBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: PublicReadSiteFiles
+            Effect: Allow
+            Principal: "*"
+            Action: s3:GetObject # read objects only - no listing, no writes
+            Resource: !Sub ${FrontendBucket.Arn}/*
+
   # ---------------------------------------------------------------- Cognito
   UserPool:
     Type: AWS::Cognito::UserPool
@@ -68,7 +109,7 @@ Resources:
           EmailMessage: !Sub |-
             <p>Hello,</p>
             <p>An account has been created for you on the office attendance app.</p>
-            <p>Website: <a href="https://${Distribution.DomainName}">https://${Distribution.DomainName}</a><br>
+            <p>Website: <a href="${FrontendBucket.WebsiteURL}">${FrontendBucket.WebsiteURL}</a><br>
             User ID: <b>{username}</b><br>
             Temporary password: <b>{####}</b></p>
             <p>When you first sign in you will choose a new password and link an authenticator app
@@ -98,15 +139,6 @@ Resources:
       GroupName: admins
       Description: Can see everyone's attendance
       UserPoolId: !Ref UserPool
-
-  # Read by the Lambda at cold start (see backend/src/attendance/config.py for why).
-  AuthConfigParameter:
-    Type: AWS::SSM::Parameter
-    Properties:
-      Name: !Sub /${ProjectName}/runtime/auth-config
-      Type: String
-      Tier: Standard # free
-      Value: !Sub '{"userPoolId":"${UserPool}","userPoolClientId":"${UserPoolClient}"}'
 
   # ---------------------------------------------------------------- Data
   AttendanceTable:
@@ -158,17 +190,23 @@ Resources:
       FunctionName: !Sub ${ProjectName}-api
       CodeUri: ../backend/.build # produced by scripts/package-backend.sh (arm64 wheels)
       Handler: attendance.handlers.handler
-      ReservedConcurrentExecutions: 10 # caps abuse / runaway cost
+      ReservedConcurrentExecutions: !If [ReserveConcurrency, !Ref ReservedConcurrency, !Ref AWS::NoValue]
       LoggingConfig:
         LogGroup: !Ref ApiLogGroup
       FunctionUrlConfig:
-        AuthType: NONE # CloudFront adds X-Origin-Verify; the function verifies it and the JWT
+        AuthType: NONE # every request must carry a valid Cognito access token (checked in code)
+        Cors:
+          AllowOrigins:
+            - !GetAtt FrontendBucket.WebsiteURL
+          AllowMethods: [GET, POST]
+          AllowHeaders: [authorization, content-type]
+          MaxAge: 3600
       Environment:
         Variables:
           TABLE_NAME: !Ref AttendanceTable
           OFFICE_TZ: !Ref OfficeTz
-          AUTH_CONFIG_PARAM: !Ref AuthConfigParameter
-          ORIGIN_VERIFY_SECRET: !Ref OriginVerifySecret
+          USER_POOL_ID: !Ref UserPool
+          USER_POOL_CLIENT_ID: !Ref UserPoolClient
       Policies:
         - Version: "2012-10-17"
           Statement:
@@ -180,162 +218,6 @@ Resources:
               Effect: Allow
               Action: [dynamodb:Query]
               Resource: !Sub ${AttendanceTable.Arn}/index/byDate
-            - Sid: ReadAuthConfig
-              Effect: Allow
-              Action: [ssm:GetParameter]
-              Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/runtime/auth-config
-
-  # ---------------------------------------------------------------- Frontend
-  FrontendBucket:
-    Type: AWS::S3::Bucket
-    Properties:
-      BucketName: !Sub ${ProjectName}-site-${AWS::AccountId}-${AWS::Region}
-      PublicAccessBlockConfiguration:
-        BlockPublicAcls: true
-        BlockPublicPolicy: true
-        IgnorePublicAcls: true
-        RestrictPublicBuckets: true
-      OwnershipControls:
-        Rules:
-          - ObjectOwnership: BucketOwnerEnforced
-      BucketEncryption:
-        ServerSideEncryptionConfiguration:
-          - ServerSideEncryptionByDefault:
-              SSEAlgorithm: AES256
-
-  FrontendBucketPolicy:
-    Type: AWS::S3::BucketPolicy
-    Properties:
-      Bucket: !Ref FrontendBucket
-      PolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - Sid: CloudFrontReadOnly
-            Effect: Allow
-            Principal:
-              Service: cloudfront.amazonaws.com
-            Action: s3:GetObject
-            Resource: !Sub ${FrontendBucket.Arn}/*
-            Condition:
-              StringEquals:
-                AWS:SourceArn: !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}
-          - Sid: DenyInsecureTransport
-            Effect: Deny
-            Principal: "*"
-            Action: s3:*
-            Resource: [!GetAtt FrontendBucket.Arn, !Sub "${FrontendBucket.Arn}/*"]
-            Condition:
-              Bool:
-                aws:SecureTransport: "false"
-
-  SiteOriginAccessControl:
-    Type: AWS::CloudFront::OriginAccessControl
-    Properties:
-      OriginAccessControlConfig:
-        Name: !Sub ${ProjectName}-site-oac
-        OriginAccessControlOriginType: s3
-        SigningBehavior: always
-        SigningProtocol: sigv4
-
-  # SPA fallback without distribution-wide error pages (those would swallow API 403/404s).
-  SpaRewriteFunction:
-    Type: AWS::CloudFront::Function
-    Properties:
-      Name: !Sub ${ProjectName}-spa-rewrite
-      AutoPublish: true
-      FunctionConfig:
-        Comment: Rewrite extension-less paths to /index.html
-        Runtime: cloudfront-js-2.0
-      FunctionCode: |
-        function handler(event) {
-          var request = event.request;
-          var last = request.uri.split('/').pop();
-          if (last.indexOf('.') === -1) {
-            request.uri = '/index.html';
-          }
-          return request;
-        }
-
-  SecurityHeadersPolicy:
-    Type: AWS::CloudFront::ResponseHeadersPolicy
-    Properties:
-      ResponseHeadersPolicyConfig:
-        Name: !Sub ${ProjectName}-security-headers
-        SecurityHeadersConfig:
-          StrictTransportSecurity:
-            AccessControlMaxAgeSec: 63072000
-            IncludeSubdomains: true
-            Preload: false
-            Override: true
-          ContentTypeOptions:
-            Override: true
-          FrameOptions:
-            FrameOption: DENY
-            Override: true
-          ReferrerPolicy:
-            ReferrerPolicy: strict-origin-when-cross-origin
-            Override: true
-          ContentSecurityPolicy:
-            Override: true
-            ContentSecurityPolicy: !Sub >-
-              default-src 'self';
-              script-src 'self';
-              style-src 'self' 'unsafe-inline';
-              img-src 'self' data:;
-              font-src 'self';
-              connect-src 'self' https://cognito-idp.${AWS::Region}.amazonaws.com;
-              object-src 'none';
-              base-uri 'self';
-              form-action 'self';
-              frame-ancestors 'none'
-
-  Distribution:
-    Type: AWS::CloudFront::Distribution
-    Properties:
-      DistributionConfig:
-        Comment: !Sub ${ProjectName} site + /api
-        Enabled: true
-        HttpVersion: http2and3
-        IPV6Enabled: true
-        PriceClass: PriceClass_200 # includes India
-        DefaultRootObject: index.html
-        ViewerCertificate:
-          CloudFrontDefaultCertificate: true # *.cloudfront.net, no paid cert / Route 53
-        Origins:
-          - Id: site
-            DomainName: !GetAtt FrontendBucket.RegionalDomainName
-            OriginAccessControlId: !GetAtt SiteOriginAccessControl.Id
-            S3OriginConfig:
-              OriginAccessIdentity: ""
-          - Id: api
-            DomainName: !Select [2, !Split ["/", !GetAtt ApiFunctionUrl.FunctionUrl]]
-            CustomOriginConfig:
-              OriginProtocolPolicy: https-only
-              OriginSSLProtocols: [TLSv1.2]
-            OriginCustomHeaders:
-              - HeaderName: X-Origin-Verify
-                HeaderValue: !Ref OriginVerifySecret
-        DefaultCacheBehavior:
-          TargetOriginId: site
-          ViewerProtocolPolicy: redirect-to-https
-          Compress: true
-          AllowedMethods: [GET, HEAD]
-          CachedMethods: [GET, HEAD]
-          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6 # Managed-CachingOptimized
-          ResponseHeadersPolicyId: !Ref SecurityHeadersPolicy
-          FunctionAssociations:
-            - EventType: viewer-request
-              FunctionARN: !GetAtt SpaRewriteFunction.FunctionMetadata.FunctionARN
-        CacheBehaviors:
-          - PathPattern: /api/*
-            TargetOriginId: api
-            ViewerProtocolPolicy: https-only
-            Compress: true
-            AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
-            CachedMethods: [GET, HEAD]
-            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad # Managed-CachingDisabled
-            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac # Managed-AllViewerExceptHostHeader
-            ResponseHeadersPolicyId: !Ref SecurityHeadersPolicy
 
 Outputs:
   UserPoolId:
@@ -346,13 +228,11 @@ Outputs:
     Value: !Ref AttendanceTable
   FunctionName:
     Value: !Ref ApiFunction
-  FunctionUrl:
-    Description: Direct URL - rejects requests that do not come through CloudFront
-    Value: !GetAtt ApiFunctionUrl.FunctionUrl
+  ApiUrl:
+    Description: Base URL the browser calls (HTTPS Function URL + /api)
+    Value: !Sub "${ApiFunctionUrl.FunctionUrl}api"
   FrontendBucket:
     Value: !Ref FrontendBucket
-  DistributionId:
-    Value: !Ref Distribution
   FrontendUrl:
-    Description: The app. The API is at FrontendUrl/api
-    Value: !Sub https://${Distribution.DomainName}
+    Description: The app (S3 website endpoint, HTTP only)
+    Value: !GetAtt FrontendBucket.WebsiteURL

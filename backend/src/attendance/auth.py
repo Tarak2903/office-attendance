@@ -1,8 +1,7 @@
-"""Request authentication: CloudFront origin header + Cognito access-token verification."""
+"""Request authentication: Cognito access-token verification."""
 
 from __future__ import annotations
 
-import hmac
 from collections.abc import Mapping
 from typing import Any, Protocol
 
@@ -30,13 +29,6 @@ def jwks_client_for(issuer: str) -> SigningKeySource:
             f"{issuer}/.well-known/jwks.json", cache_keys=True, lifespan=3600, timeout=5
         )
     return _jwks_clients[issuer]
-
-
-def check_origin(headers: Mapping[str, str], expected: str) -> None:
-    """Reject anything that did not come through our CloudFront distribution."""
-    supplied = headers.get("x-origin-verify", "")
-    if not expected or not hmac.compare_digest(supplied.encode(), expected.encode()):
-        raise ApiError(403, "FORBIDDEN", "Forbidden")
 
 
 def _unauthorized() -> ApiError:

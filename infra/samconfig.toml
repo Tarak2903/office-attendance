@@ -1,5 +1,5 @@
-# Non-secret deploy settings. Stack-specific values (stack name, region, parameters including
-# the origin secret read from SSM) are passed by scripts/deploy-backend.sh from project.env.
+# Non-secret deploy settings. Stack name, region and parameters come from project.env via
+# scripts/deploy-backend.sh.
 version = 0.1
 
 [default.global.parameters]

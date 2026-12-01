@@ -8,7 +8,8 @@ STACK="${1:-$(app_stack_name)}"
 OUT="${2:-$REPO_ROOT/frontend/public/config.json}"
 POOL="$(stack_output "$STACK" UserPoolId)"
 CLIENT="$(stack_output "$STACK" UserPoolClientId)"
-[[ -n "$POOL" && "$POOL" != "None" ]] || { echo "ERROR: no outputs on stack $STACK" >&2; exit 1; }
+API="$(stack_output "$STACK" ApiUrl)"
+[[ -n "$POOL" && "$POOL" != "None" && -n "$API" ]] || { echo "ERROR: no outputs on stack $STACK" >&2; exit 1; }
 
 mkdir -p "$(dirname "$OUT")"
 cat > "$OUT" <<JSON
@@ -16,7 +17,7 @@ cat > "$OUT" <<JSON
   "region": "$AWS_REGION",
   "userPoolId": "$POOL",
   "userPoolClientId": "$CLIENT",
-  "apiUrl": "/api",
+  "apiUrl": "$API",
   "appName": "${APP_DISPLAY_NAME:-Office Attendance}",
   "officeTz": "$OFFICE_TZ"
 }

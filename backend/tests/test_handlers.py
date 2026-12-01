@@ -21,26 +21,6 @@ def call(event: dict[str, Any]) -> tuple[int, Any]:
     return resp["statusCode"], json.loads(resp["body"])
 
 
-# --- origin header ---------------------------------------------------------------
-
-
-@pytest.mark.parametrize("origin", [None, "", "wrong-secret"])
-def test_missing_or_bad_origin_header_is_403(
-    table: Any, make_token: TokenFactory, origin: str | None
-) -> None:
-    status, body = call(make_event("GET", "/api/attendance/today", make_token(), origin=origin))
-    assert status == 403
-    assert body == {"error": {"code": "FORBIDDEN", "message": "Forbidden"}}
-
-
-def test_origin_rejected_when_secret_not_configured(
-    table: Any, make_token: TokenFactory, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("ORIGIN_VERIFY_SECRET", "")
-    status, _ = call(make_event("GET", "/api/attendance/today", make_token(), origin=""))
-    assert status == 403
-
-
 # --- token verification --------------------------------------------------------------
 
 
@@ -191,7 +171,6 @@ def test_logs_never_contain_tokens(
     with caplog.at_level("INFO", logger="attendance"):
         call(make_event("GET", "/api/attendance/today", token))
     assert token not in caplog.text
-    assert "test-origin-secret" not in caplog.text
     line = json.loads(caplog.records[-1].getMessage())
     assert (line["status"], line["user"]) == (200, "alice")
 

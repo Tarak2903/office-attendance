@@ -17,7 +17,6 @@ from attendance import auth, repository
 REGION = "ap-south-1"
 POOL_ID = "ap-south-1_TESTPOOL"
 CLIENT_ID = "test-client-id"
-ORIGIN_SECRET = "test-origin-secret"
 TABLE = "Attendance-test"
 TZ = "Asia/Kolkata"
 ISSUER = f"https://cognito-idp.{REGION}.amazonaws.com/{POOL_ID}"
@@ -43,7 +42,6 @@ def env(monkeypatch: pytest.MonkeyPatch) -> None:
         "OFFICE_TZ": TZ,
         "USER_POOL_ID": POOL_ID,
         "USER_POOL_CLIENT_ID": CLIENT_ID,
-        "ORIGIN_VERIFY_SECRET": ORIGIN_SECRET,
     }.items():
         monkeypatch.setenv(key, value)
 
@@ -146,13 +144,10 @@ def make_event(
     method: str,
     path: str,
     token: str | None = None,
-    origin: str | None = ORIGIN_SECRET,
     query: dict[str, str] | None = None,
     body: str | None = None,
 ) -> dict[str, Any]:
     headers: dict[str, str] = {}
-    if origin is not None:
-        headers["X-Origin-Verify"] = origin
     if token is not None:
         headers["Authorization"] = f"Bearer {token}"
     return {

@@ -9,8 +9,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from .auth import check_origin, verify_access_token
-from .config import auth_ids
+from .auth import verify_access_token
 from .repository import AttendanceRepository
 from .responses import ApiError, error_response, json_response
 from .service import AttendanceService, User
@@ -76,9 +75,9 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     username: str | None = None
 
     try:
-        check_origin(headers, _env("ORIGIN_VERIFY_SECRET"))
-        ids = auth_ids()
-        user = verify_access_token(headers, _env("AWS_REGION"), ids.user_pool_id, ids.client_id)
+        user = verify_access_token(
+            headers, _env("AWS_REGION"), _env("USER_POOL_ID"), _env("USER_POOL_CLIENT_ID")
+        )
         username = user.username
         route = ROUTES.get((method, path))
         if route is None:
