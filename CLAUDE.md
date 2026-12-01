@@ -35,27 +35,29 @@ An office attendance web app.
 |---|---|---|
 | Auth + MFA | **Amazon Cognito User Pool**, `UserPoolTier: ESSENTIALS` (10,000 MAU/month free, no expiry) | `MfaConfiguration: ON`, `EnabledMfas: [SOFTWARE_TOKEN_MFA]` only. No SMS, no email MFA. |
 | Emails (invites, password reset) | **Cognito default email** (`EmailSendingAccount: COGNITO_DEFAULT`) | Free; limited to ~50 emails/day, plenty for invites/resets. No SES. |
-| API | **Lambda Function URL behind CloudFront** at path `/api/*` (NOT API Gateway — it is not in AWS's always-free list) | Same origin as the site, so no CORS. Lambda verifies the Cognito JWT itself (PyJWT + JWKS, cached). CloudFront adds a secret `X-Origin-Verify` header; Lambda rejects requests without it. Reserved concurrency (e.g. 10) caps abuse. |
-| Backend | **AWS Lambda, Python 3.13, arm64**, boto3 + `PyJWT[crypto]` only | Deployed with **AWS SAM** (`sam build --use-container` or arm64-compatible wheels for `cryptography`). |
+| API | **Lambda Function URL** (HTTPS), routes under `/api/*` (NOT API Gateway — it is not in AWS's always-free list) | Called directly by the browser; Function URL CORS allows only the S3 website origin. Lambda verifies the Cognito JWT itself (PyJWT + JWKS, cached). Abuse cap: the account's Lambda concurrency limit (10 on new accounts); `ReservedConcurrency` parameter (default 0) once the quota is raised. |
+| Backend | **AWS Lambda, Python 3.13, arm64**, boto3 + `PyJWT[crypto]` only | Deployed with **AWS SAM**. Packaged by `scripts/package-backend.sh` (pip downloads arm64/py3.13 wheels; no Docker), then `sam deploy`. |
 | Data | **DynamoDB, PROVISIONED mode, 5 RCU / 5 WCU** (table + GSI combined ≤ 25 each) | Always-free covers provisioned capacity, not on-demand. Table `Attendance`: PK `userId` (Cognito `sub`), SK `workDate` (YYYY-MM-DD in office TZ). GSI `byDate`: PK `workDate`, SK `userId`. No PITR (it is billed). |
-| Frontend | **Angular** (latest stable, standalone components, signals) + **aws-amplify v6 (Auth only)** | Built in CI, uploaded to a **private S3 bucket**. |
-| Frontend delivery | **CloudFront with Origin Access Control** in front of the S3 bucket | See §2.1. |
+| Frontend | **Angular** (latest stable, standalone components, signals) + **aws-amplify v6 (Auth only)** | Built in CI, uploaded to the S3 website bucket. |
+| Frontend delivery | **S3 static website hosting** (public-read objects, HTTP only) | Owner's decision, see §2.1. CSP is injected as a `<meta>` tag at deploy. |
 | CI | **GitHub Actions** | Lint + tests on every PR. On push to `main`: authenticate to AWS via **OIDC** (no stored AWS keys), upload source to S3, start CodeBuild, stream its result. |
-| CD | **AWS CodeBuild** running `buildspec.yml` | `sam build && sam deploy`, then `ng build`, `s3 sync`, CloudFront invalidation. |
+| CD | **AWS CodeBuild** running `buildspec.yml` | `scripts/deploy-backend.sh` (package + `sam deploy`), then `scripts/deploy-frontend.sh` (`ng build`, CSP, `s3 sync`). |
 | One-time bootstrap | `infra/bootstrap.yaml` (CloudFormation) | GitHub OIDC provider, GitHub deploy role, CodeBuild project + role, artifacts bucket, budget alarm. Deployed once from the developer's machine. |
 
-### 2.1 Why CloudFront in front of S3
-S3 "static website hosting" endpoints are **HTTP only**. This app sends passwords and
-tokens, so it must be served over HTTPS. We keep the site in S3 (as the user asked) but
-serve it through CloudFront (free allowance covers this). **Do not** enable public S3
-website hosting unless the user explicitly asks for it after being told about the HTTP-only
-limitation.
+### 2.1 Hosting decision: S3 website over HTTP (no CloudFront)
+The original design served the site through CloudFront for HTTPS. On 2026-12-01 AWS refused to
+create CloudFront resources until the account is verified by AWS Support, and the owner chose —
+after being told the risks — to use **S3 static website hosting over HTTP** and drop CloudFront.
+Known trade-offs: the page itself is not encrypted (it could be tampered with on untrusted
+networks), browsers show "Not secure", the bucket is public-read, and there are no HSTS/security
+response headers. Passwords/codes still go to Cognito over HTTPS and API calls go to the HTTPS
+Function URL. Do not reintroduce CloudFront unless the owner asks (it needs the account verified).
 
 ### 2.2 Free-tier guardrails (hard rules)
 Every resource must sit inside an AWS **always-free** allowance:
 - Cognito Essentials (10,000 MAU/month free), Lambda (1M requests/month), DynamoDB provisioned
-  ≤ 25 RCU/WCU and ≤ 25 GB, CloudFront (use the Free flat-rate plan if offered), CodeBuild
-  `BUILD_GENERAL1_SMALL` or `arm1.small` only (100 build minutes/month free).
+  ≤ 25 RCU/WCU and ≤ 25 GB, S3 (site is a few MB), CodeBuild `BUILD_GENERAL1_SMALL` with
+  `LINUX_CONTAINER` or `ARM_CONTAINER` only ("general1.small"/"arm1.small": 100 build minutes/month free).
 - Not allowed: API Gateway, NAT gateways, VPCs, WAF add-ons, PITR, provisioned concurrency,
   SMS, X-Ray, custom domains with paid certificates/Route 53 hosted zones, DynamoDB on-demand.
 - No SES and no third-party email service: the user chose authenticator-app-only MFA to stay at $0.
@@ -82,7 +84,7 @@ Every resource must sit inside an AWS **always-free** allowance:
 │   └── deploy.yml           # main → OIDC → CodeBuild
 ├── infra/
 │   ├── bootstrap.yaml       # one-time CI/CD + budget stack
-│   ├── template.yaml        # SAM app stack (Cognito, API, Lambda, DynamoDB, S3, CloudFront)
+│   ├── template.yaml        # SAM app stack (Cognito, Lambda + Function URL, DynamoDB, S3 website)
 │   └── samconfig.toml
 ├── backend/
 │   ├── src/attendance/      # handlers, service, repository, time utils, http responses
@@ -101,7 +103,7 @@ Every resource must sit inside an AWS **always-free** allowance:
 
 ## 4. Backend contract
 
-All routes live under `/api` on the CloudFront domain and require a valid Cognito **access
+All routes live under `/api` on the Lambda Function URL and require a valid Cognito **access
 token** (`Authorization: Bearer …`). The Lambda validates signature (JWKS from the pool's
 issuer URL, cached per container), `iss`, `exp`, `token_use == "access"` and `client_id`.
 The user identity comes **only** from the verified claims (`sub`, `username`, `cognito:groups`) —
@@ -137,7 +139,7 @@ rendered with the `qrcode` package, plus the secret as text), `CONFIRM_SIGN_IN_W
 names before coding; if they differ, follow the docs and update this file.
 
 Runtime config: the app loads `/config.json` at startup (`region`, `userPoolId`,
-`userPoolClientId`, `apiUrl` (always `/api`), `appName`, `officeTz`). It is generated at deploy time from
+`userPoolClientId`, `apiUrl` (the HTTPS Function URL + `/api`), `appName`, `officeTz`). It is generated at deploy time from
 stack outputs — never hard-code IDs in source.
 
 UI: clean, responsive, accessible (labels, focus states, keyboard). Dashboard shows a live
@@ -162,7 +164,7 @@ clock, today's status, one primary button (Sign In → Sign Out → "Done for to
 6. **Destructive actions** (deleting stacks, buckets, users, tables, IAM roles; force-push;
    rewriting git history) require the user's explicit confirmation in chat.
 7. **Quality gates** before every commit: `ruff check`, `pytest` (backend, ≥ 85% coverage on
-   `service` and `repository`), `ng lint`, `ng test --watch=false`, `ng build`, `sam validate --lint`.
+   `service` and `repository`), `ng lint`, `ng test --no-watch` (Vitest), `ng build`, `sam validate --lint`.
 8. **Small commits** with clear messages, on a feature branch per phase, merged to `main`
    via PR (`gh pr create` / `gh pr merge --squash`) once CI is green.
 9. After each phase, append a short entry to `docs/PROGRESS.md` (what was done, stack

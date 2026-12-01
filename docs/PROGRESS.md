@@ -2,7 +2,7 @@
 
 ## Phase checklist
 - [x] Phase 0 — Preflight
-- [ ] Phase 1 — Backend + SAM app stack + first admin
+- [x] Phase 1 — Backend + SAM app stack + first admin
 - [ ] Phase 2 — Angular frontend
 - [ ] Phase 3 — CI/CD (GitHub Actions OIDC → CodeBuild) + budget
 - [ ] Phase 4 — Smoke test, security review, runbook
@@ -14,3 +14,25 @@
 - No Docker locally: the backend is packaged with arm64 / py3.13 manylinux wheels (`scripts/package-backend.sh`)
   instead of `sam build --use-container`. The same script runs in CodeBuild.
 - GitHub: `Tarak2903/office-attendance` (public). User approved deploys/pushes/merges up-front and branch protection on `main`.
+
+## Phase 1 — Backend + app stack (2026-12-01)
+- Python 3.13 arm64 Lambda (`backend/src/attendance`): router, Cognito access-token verification
+  (PyJWT + cached JWKS; iss/exp/token_use/client_id), conditional sign-in/out writes, history (≤62 days),
+  admin report via GSI `byDate`. 52 pytest+moto tests, 99.6% coverage.
+- Stack `office-attendance-app` deployed (SAM). Outputs:
+  - FrontendUrl: http://office-attendance-site-053578820578.s3-website.ap-south-1.amazonaws.com
+  - ApiUrl: https://zdoepgcm3jtpuiyr3dmnaowsv40gwyia.lambda-url.ap-south-1.on.aws/api
+  - UserPoolId `ap-south-1_3t0QUhkAt`, UserPoolClientId `5nvgjmvjhkoj6q2ht0p0vqatjf`
+  - Table `office-attendance-Attendance`, function `office-attendance-api`, bucket `office-attendance-site-053578820578`
+- First admin `admin` created and added to `admins`; temporary password emailed by Cognito.
+- **Deviations from the original plan (owner-approved):**
+  - AWS blocked CloudFront until the account is verified by Support. Owner chose **S3 website hosting
+    over HTTP** and dropped CloudFront (risks explained; see CLAUDE.md §2.1). Consequently: no
+    X-Origin-Verify header; Function URL called directly with CORS locked to the site origin.
+  - Account Lambda concurrency limit is 10, so reserved concurrency can't be set (parameter defaults to 0;
+    the account limit caps the function at 10 anyway).
+  - No Docker locally: `scripts/package-backend.sh` vendors arm64/py3.13 wheels instead of `sam build`.
+- Two failed first deploys were rolled back; the leftover empty stack shell and empty table were deleted
+  with the owner's confirmation.
+- Leftover, unused: SSM SecureString `/office-attendance/origin-verify-secret` (from the CloudFront design;
+  free, harmless — can be deleted on request).

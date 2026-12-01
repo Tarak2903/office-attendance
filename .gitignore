@@ -14,3 +14,5 @@ frontend/public/config.json
 frontend/src/assets/config.json
 *.zip
 .claude/settings.local.json
+backend/.build/
+.coverage

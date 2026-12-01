@@ -1,0 +1,6 @@
+-r src/requirements.txt
+boto3>=1.35
+moto[dynamodb]>=5.0
+pytest>=8.3
+pytest-cov>=6.0
+ruff>=0.8
