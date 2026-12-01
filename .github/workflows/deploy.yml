@@ -1,0 +1,70 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "**/*.md", ".claude/**"]
+  workflow_dispatch:
+
+permissions:
+  id-token: write # OIDC token for AWS - no stored AWS keys
+  contents: read
+
+concurrency:
+  group: deploy-main
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ARTIFACTS_BUCKET: ${{ vars.ARTIFACTS_BUCKET }}
+      CODEBUILD_PROJECT: ${{ vars.CODEBUILD_PROJECT }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: gh-deploy-${{ github.run_id }}
+
+      - name: Upload source
+        run: |
+          git archive --format=zip -o src.zip HEAD
+          aws s3 cp src.zip "s3://$ARTIFACTS_BUCKET/source/$GITHUB_SHA.zip" --only-show-errors
+
+      - name: Run CodeBuild
+        run: |
+          BUILD_ID=$(aws codebuild start-build \
+            --project-name "$CODEBUILD_PROJECT" \
+            --source-type-override S3 \
+            --source-location-override "$ARTIFACTS_BUCKET/source/$GITHUB_SHA.zip" \
+            --query build.id --output text)
+          echo "Started $BUILD_ID"
+          while true; do
+            sleep 15
+            read -r STATUS PHASE < <(aws codebuild batch-get-builds --ids "$BUILD_ID" \
+              --query 'builds[0].[buildStatus,currentPhase]' --output text)
+            echo "$(date -u +%H:%M:%S) $STATUS $PHASE"
+            [[ "$STATUS" != "IN_PROGRESS" ]] && break
+          done
+          if [[ "$STATUS" != "SUCCEEDED" ]]; then
+            read -r GROUP STREAM < <(aws codebuild batch-get-builds --ids "$BUILD_ID" \
+              --query 'builds[0].logs.[groupName,streamName]' --output text)
+            echo "::group::Last 100 log lines"
+            aws logs get-log-events --log-group-name "$GROUP" --log-stream-name "$STREAM" \
+              --limit 100 --start-from-head false --query 'events[].message' --output text
+            echo "::endgroup::"
+            echo "::error::CodeBuild finished with $STATUS"
+            exit 1
+          fi
+          {
+            echo "### Deployed ✅"
+            echo ""
+            echo "App: ${{ vars.SITE_URL }}"
+            echo ""
+            echo "Commit: \`$GITHUB_SHA\` · Build: \`$BUILD_ID\`"
+          } >> "$GITHUB_STEP_SUMMARY"
