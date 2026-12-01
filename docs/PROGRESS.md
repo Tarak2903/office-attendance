@@ -4,7 +4,7 @@
 - [x] Phase 0 — Preflight
 - [x] Phase 1 — Backend + SAM app stack + first admin
 - [x] Phase 2 — Angular frontend
-- [ ] Phase 3 — CI/CD (GitHub Actions OIDC → CodeBuild) + budget
+- [x] Phase 3 — CI/CD (GitHub Actions OIDC → CodeBuild) + budget
 - [ ] Phase 4 — Smoke test, security review, runbook
 
 ## Phase 0 — Preflight (2026-12-01)
@@ -50,3 +50,16 @@
 - Published to the FrontendUrl above. Clipboard copy has a non-HTTPS fallback; Amplify SRP uses only
   `crypto.getRandomValues`, which works over HTTP.
 - Local `ng serve` against the real API isn't wired up (Function URL CORS only allows the S3 origin).
+
+## Phase 3 — CI/CD (2026-12-01)
+- Stack `office-attendance-bootstrap`: GitHub OIDC provider; role `office-attendance-github-deploy`
+  (trust: `repo:Tarak2903/office-attendance:ref:refs/heads/main`, aud `sts.amazonaws.com`; may only put
+  `source/*`, start/read the one CodeBuild project, read its logs); role `office-attendance-codebuild`
+  (scoped to `office-attendance-*` resources; `*` only where AWS has no resource-level permissions);
+  CodeBuild `office-attendance-deploy` (general1.small x86, AL2023 standard 6.0, 15-min timeout, S3 cache);
+  artifacts bucket `office-attendance-artifacts-053578820578` (source/ expires 14 d); budget
+  `office-attendance-monthly` ($5; alerts at 20/80/100 % actual + 100 % forecast).
+- Repo variables: AWS_REGION, AWS_DEPLOY_ROLE_ARN, ARTIFACTS_BUCKET, CODEBUILD_PROJECT, SITE_URL.
+- `ci.yml` (PRs: backend / frontend / infra jobs, no AWS access) and `deploy.yml` (main → OIDC → zip to S3
+  → CodeBuild → poll; skips docs-only changes to save build minutes).
+- **You must:** confirm the AWS Budgets subscription email if one arrives.
