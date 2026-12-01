@@ -1,0 +1,15 @@
+# Non-secret deploy settings. Stack-specific values (stack name, region, parameters including
+# the origin secret read from SSM) are passed by scripts/deploy-backend.sh from project.env.
+version = 0.1
+
+[default.global.parameters]
+template_file = "template.yaml"
+
+[default.deploy.parameters]
+capabilities = "CAPABILITY_IAM"
+resolve_s3 = true
+confirm_changeset = false
+fail_on_empty_changeset = false
+
+[default.validate.parameters]
+lint = true
