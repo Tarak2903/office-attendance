@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# One-time: deploy the CI/CD bootstrap stack (OIDC provider, roles, CodeBuild, budget).
+# One-time: deploy the CI/CD bootstrap stack (GitHub OIDC provider, deploy role, budget).
 source "$(dirname "$0")/lib.sh"
-load_env PROJECT_NAME AWS_REGION GITHUB_OWNER GITHUB_REPO BUDGET_LIMIT_USD BUDGET_ALERT_EMAIL OFFICE_TZ
+load_env PROJECT_NAME AWS_REGION GITHUB_OWNER GITHUB_REPO BUDGET_LIMIT_USD BUDGET_ALERT_EMAIL
 
 EXISTING="$(aws iam list-open-id-connect-providers "${AWS_PROFILE_ARGS[@]}" \
   --query "OpenIDConnectProviderList[?ends_with(Arn, 'token.actions.githubusercontent.com')].Arn | [0]" \
@@ -28,7 +28,6 @@ aws cloudformation deploy "${AWS_PROFILE_ARGS[@]}" --region "$AWS_REGION" \
   --parameter-overrides \
     "ProjectName=$PROJECT_NAME" \
     "GitHubSubjectPrefix=$SUB_PREFIX" \
-    "OfficeTz=$OFFICE_TZ" \
     "BudgetLimitUsd=$BUDGET_LIMIT_USD" \
     "BudgetAlertEmail=$BUDGET_ALERT_EMAIL" \
     "ExistingOidcProviderArn=$EXISTING"

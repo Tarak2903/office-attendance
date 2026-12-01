@@ -25,7 +25,7 @@ An office attendance web app.
    Users see today's status and their history. Users in the `admins` group see a
    per-day report for everyone.
 3. **Hosting**: Angular frontend on S3, Python backend on AWS Lambda, deployed with
-   GitHub Actions → AWS CodeBuild.
+   GitHub Actions (OIDC, no stored keys).
 
 ---
 
@@ -40,9 +40,9 @@ An office attendance web app.
 | Data | **DynamoDB, PROVISIONED mode, 5 RCU / 5 WCU** (table + GSI combined ≤ 25 each) | Always-free covers provisioned capacity, not on-demand. Table `Attendance`: PK `userId` (Cognito `sub`), SK `workDate` (YYYY-MM-DD in office TZ). GSI `byDate`: PK `workDate`, SK `userId`. No PITR (it is billed). |
 | Frontend | **Angular** (latest stable, standalone components, signals) + **aws-amplify v6 (Auth only)** | Built in CI, uploaded to the S3 website bucket. |
 | Frontend delivery | **S3 static website hosting** (public-read objects, HTTP only) | Owner's decision, see §2.1. CSP is injected as a `<meta>` tag at deploy. |
-| CI | **GitHub Actions** | Lint + tests on every PR. On push to `main`: authenticate to AWS via **OIDC** (no stored AWS keys), upload source to S3, start CodeBuild, stream its result. |
-| CD | **AWS CodeBuild** running `buildspec.yml` | `scripts/deploy-backend.sh` (package + `sam deploy`), then `scripts/deploy-frontend.sh` (`ng build`, CSP, `s3 sync`). |
-| One-time bootstrap | `infra/bootstrap.yaml` (CloudFormation) | GitHub OIDC provider, GitHub deploy role, CodeBuild project + role, artifacts bucket, budget alarm. Deployed once from the developer's machine. |
+| CI | **GitHub Actions** (`ci.yml`) | Lint + tests on every PR; required by branch protection on `main`. |
+| CD | **GitHub Actions** (`deploy.yml`) on push to `main` | Assumes the deploy role via **OIDC** (no stored AWS keys), runs `scripts/deploy-backend.sh` (package + `sam deploy`) then `scripts/deploy-frontend.sh` (`ng build`, CSP, `s3 sync`). CodeBuild was dropped on 2026-12-01 (owner's choice): the account's CodeBuild quota was 0, and Actions minutes are free for public repos. |
+| One-time bootstrap | `infra/bootstrap.yaml` (CloudFormation) | GitHub OIDC provider, GitHub deploy role (trusts GitHub's immutable `repo:OWNER@ID/REPO@ID:ref:refs/heads/main` subject), budget alarm. Deployed once with `scripts/deploy-bootstrap.sh`. |
 
 ### 2.1 Hosting decision: S3 website over HTTP (no CloudFront)
 The original design served the site through CloudFront for HTTPS. On 2026-12-01 AWS refused to
@@ -56,13 +56,12 @@ Function URL. Do not reintroduce CloudFront unless the owner asks (it needs the 
 ### 2.2 Free-tier guardrails (hard rules)
 Every resource must sit inside an AWS **always-free** allowance:
 - Cognito Essentials (10,000 MAU/month free), Lambda (1M requests/month), DynamoDB provisioned
-  ≤ 25 RCU/WCU and ≤ 25 GB, S3 (site is a few MB), CodeBuild `BUILD_GENERAL1_SMALL` with
-  `LINUX_CONTAINER` or `ARM_CONTAINER` only ("general1.small"/"arm1.small": 100 build minutes/month free).
+  ≤ 25 RCU/WCU and ≤ 25 GB, S3 (site is a few MB). Builds run on GitHub Actions (free for public repos).
 - Not allowed: API Gateway, NAT gateways, VPCs, WAF add-ons, PITR, provisioned concurrency,
   SMS, X-Ray, custom domains with paid certificates/Route 53 hosted zones, DynamoDB on-demand.
 - No SES and no third-party email service: the user chose authenticator-app-only MFA to stay at $0.
-- Keep CodeBuild fast (npm cache in S3 artifacts bucket, skip unchanged frontend) so a deploy
-  stays under ~5 minutes; warn the user if monthly usage approaches 100 minutes.
+- Keep deploys fast (npm cache, docs-only changes skip deploy). If the repo becomes private, watch
+  the 2,000 free Actions minutes/month.
 - Log retention 7 days. Frontend build artifacts only; keep the bucket tiny.
 
 ### 2.3 Region and time zone
@@ -78,10 +77,9 @@ Every resource must sit inside an AWS **always-free** allowance:
 .
 ├── CLAUDE.md
 ├── project.env              # non-secret config filled in by the user (gitignored copy of project.env.example)
-├── buildspec.yml            # CodeBuild
 ├── .github/workflows/
 │   ├── ci.yml               # PR checks
-│   └── deploy.yml           # main → OIDC → CodeBuild
+│   └── deploy.yml           # main → OIDC → deploy scripts
 ├── infra/
 │   ├── bootstrap.yaml       # one-time CI/CD + budget stack
 │   ├── template.yaml        # SAM app stack (Cognito, Lambda + Function URL, DynamoDB, S3 website)
@@ -157,7 +155,7 @@ clock, today's status, one primary button (Sign In → Sign Out → "Done for to
 3. **Verify before acting**: run `aws sts get-caller-identity` and confirm the account ID and
    region with the user once, at the start of preflight.
 4. **Docs drift**: AWS, Angular, Amplify and GitHub Actions change. When unsure about a
-   property name, runtime version, CodeBuild image or action version, check the official
+   property name, runtime version or action version, check the official
    docs (WebFetch) rather than guessing. Pin GitHub Actions to a major version.
 5. **Cost**: Only use services in §2 and obey §2.2. Keep the budget alarm. Before adding any
    resource not already listed, check it is always-free and ask the user.

@@ -1,9 +1,10 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   One-time CI/CD bootstrap for the office attendance app: GitHub OIDC provider, a GitHub deploy
-  role (main branch only), the CodeBuild project + role that deploys the app stack, an artifacts
-  bucket and a monthly budget alarm. Deploy once from a developer machine
-  (scripts/deploy-bootstrap.sh). Free-tier: CodeBuild general1.small only, logs kept 7 days.
+  role (main branch of this repo only) that GitHub Actions uses to deploy the app stack and site
+  directly, and a monthly budget alarm. Deploy once from a developer machine
+  (scripts/deploy-bootstrap.sh). No CodeBuild: the account's CodeBuild quota is 0 and GitHub
+  Actions minutes are free for public repos.
 
 Parameters:
   ProjectName:
@@ -15,9 +16,6 @@ Parameters:
       OIDC sub prefix GitHub issues for this repo. New repos use the immutable form
       repo:OWNER@OWNER_ID/REPO@REPO_ID (rename-proof); scripts/deploy-bootstrap.sh reads it from
       GET /repos/{owner}/{repo}/actions/oidc/customization/sub.
-  OfficeTz:
-    Type: String
-    Default: Asia/Kolkata
   BudgetLimitUsd:
     Type: Number
     Default: 5
@@ -40,65 +38,11 @@ Resources:
       Url: https://token.actions.githubusercontent.com
       ClientIdList: [sts.amazonaws.com]
 
-  ArtifactsBucket:
-    Type: AWS::S3::Bucket
-    Properties:
-      BucketName: !Sub ${ProjectName}-artifacts-${AWS::AccountId}
-      PublicAccessBlockConfiguration:
-        BlockPublicAcls: true
-        BlockPublicPolicy: true
-        IgnorePublicAcls: true
-        RestrictPublicBuckets: true
-      OwnershipControls:
-        Rules:
-          - ObjectOwnership: BucketOwnerEnforced
-      BucketEncryption:
-        ServerSideEncryptionConfiguration:
-          - ServerSideEncryptionByDefault:
-              SSEAlgorithm: AES256
-      LifecycleConfiguration:
-        Rules:
-          - Id: expire-source-zips
-            Status: Enabled
-            Prefix: source/
-            ExpirationInDays: 14
-          - Id: expire-sam-packages
-            Status: Enabled
-            Prefix: sam/
-            ExpirationInDays: 30
-          - Id: abort-incomplete-uploads
-            Status: Enabled
-            AbortIncompleteMultipartUpload:
-              DaysAfterInitiation: 1
-
-  ArtifactsBucketPolicy:
-    Type: AWS::S3::BucketPolicy
-    Properties:
-      Bucket: !Ref ArtifactsBucket
-      PolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - Sid: DenyInsecureTransport
-            Effect: Deny
-            Principal: "*"
-            Action: s3:*
-            Resource: [!GetAtt ArtifactsBucket.Arn, !Sub "${ArtifactsBucket.Arn}/*"]
-            Condition:
-              Bool:
-                aws:SecureTransport: "false"
-
-  CodeBuildLogGroup:
-    Type: AWS::Logs::LogGroup
-    Properties:
-      LogGroupName: !Sub /aws/codebuild/${ProjectName}-deploy
-      RetentionInDays: 7
-
-  # ------------------------------------------------------------------ GitHub -> AWS
   GitHubDeployRole:
     Type: AWS::IAM::Role
     Properties:
       RoleName: !Sub ${ProjectName}-github-deploy
-      Description: Assumed by GitHub Actions (main branch only) to start the deploy build
+      Description: Assumed by GitHub Actions (main branch only) to deploy the app stack and site
       MaxSessionDuration: 3600
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
@@ -115,52 +59,10 @@ Resources:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
                 token.actions.githubusercontent.com:sub: !Sub ${GitHubSubjectPrefix}:ref:refs/heads/main
       Policies:
-        - PolicyName: start-deploy-build
-          PolicyDocument:
-            Version: "2012-10-17"
-            Statement:
-              - Sid: UploadSource
-                Effect: Allow
-                Action: s3:PutObject
-                Resource: !Sub ${ArtifactsBucket.Arn}/source/*
-              - Sid: RunBuild
-                Effect: Allow
-                Action: [codebuild:StartBuild, codebuild:BatchGetBuilds]
-                Resource: !GetAtt DeployProject.Arn
-              - Sid: ReadBuildLogs
-                Effect: Allow
-                Action: logs:GetLogEvents
-                Resource: !Sub ${CodeBuildLogGroup.Arn}
-
-  # ------------------------------------------------------------------ CodeBuild
-  CodeBuildRole:
-    Type: AWS::IAM::Role
-    Properties:
-      RoleName: !Sub ${ProjectName}-codebuild
-      Description: Used by the CodeBuild deploy project to deploy the app stack and site
-      AssumeRolePolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - Effect: Allow
-            Principal:
-              Service: codebuild.amazonaws.com
-            Action: sts:AssumeRole
-            Condition:
-              StringEquals:
-                aws:SourceAccount: !Ref AWS::AccountId
-      Policies:
         - PolicyName: deploy-app-stack
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
-              - Sid: BuildLogs
-                Effect: Allow
-                Action: [logs:CreateLogStream, logs:PutLogEvents]
-                Resource: !Sub ${CodeBuildLogGroup.Arn}:*
-              - Sid: ArtifactsBucket
-                Effect: Allow
-                Action: [s3:GetObject, s3:GetObjectVersion, s3:PutObject, s3:ListBucket, s3:GetBucketLocation]
-                Resource: [!GetAtt ArtifactsBucket.Arn, !Sub "${ArtifactsBucket.Arn}/*"]
               - Sid: AppStack
                 Effect: Allow
                 Action:
@@ -177,6 +79,16 @@ Resources:
                 Resource:
                   - !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${ProjectName}-app/*
                   - !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:aws:transform/Serverless-2016-10-31
+              - Sid: SamManagedBucketStack # `sam deploy --resolve-s3` looks up SAM's own packaging bucket
+                Effect: Allow
+                Action: [cloudformation:DescribeStacks]
+                Resource: !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/aws-sam-cli-managed-default/*
+              - Sid: SamManagedBucket
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:ListBucket, s3:GetBucketLocation]
+                Resource:
+                  - !Sub arn:${AWS::Partition}:s3:::aws-sam-cli-managed-default-samclisourcebucket-*
+                  - !Sub arn:${AWS::Partition}:s3:::aws-sam-cli-managed-default-samclisourcebucket-*/*
               - Sid: CfnReadOnlyGlobal # these APIs don't support resource-level permissions
                 Effect: Allow
                 Action: [cloudformation:GetTemplateSummary, cloudformation:ValidateTemplate]
@@ -258,41 +170,6 @@ Resources:
                 Action: logs:DescribeLogGroups
                 Resource: "*"
 
-  DeployProject:
-    Type: AWS::CodeBuild::Project
-    Properties:
-      Name: !Sub ${ProjectName}-deploy
-      Description: Runs quality gates, deploys the SAM app stack and publishes the site
-      ServiceRole: !GetAtt CodeBuildRole.Arn
-      TimeoutInMinutes: 15
-      QueuedTimeoutInMinutes: 30
-      Source:
-        Type: S3
-        Location: !Sub ${ArtifactsBucket}/source/placeholder.zip # overridden per build
-        BuildSpec: buildspec.yml
-      Artifacts:
-        Type: NO_ARTIFACTS
-      Cache:
-        Type: S3
-        Location: !Sub ${ArtifactsBucket}/cache
-      Environment:
-        Type: LINUX_CONTAINER
-        ComputeType: BUILD_GENERAL1_SMALL # free tier: 100 min/month of general1.small
-        Image: aws/codebuild/amazonlinux-x86_64-standard:6.0
-        EnvironmentVariables:
-          - Name: PROJECT_NAME
-            Value: !Ref ProjectName
-          - Name: OFFICE_TZ
-            Value: !Ref OfficeTz
-          - Name: SAM_ARTIFACTS_BUCKET
-            Value: !Ref ArtifactsBucket
-      LogsConfig:
-        CloudWatchLogs:
-          Status: ENABLED
-          GroupName: !Ref CodeBuildLogGroup
-        S3Logs:
-          Status: DISABLED
-
   # ------------------------------------------------------------------ Cost guardrail
   MonthlyBudget:
     Type: AWS::Budgets::Budget
@@ -333,9 +210,3 @@ Resources:
 Outputs:
   DeployRoleArn:
     Value: !GetAtt GitHubDeployRole.Arn
-  ArtifactsBucket:
-    Value: !Ref ArtifactsBucket
-  CodeBuildProjectName:
-    Value: !Ref DeployProject
-  CodeBuildLogGroup:
-    Value: !Ref CodeBuildLogGroup
