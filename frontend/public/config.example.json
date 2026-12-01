@@ -1,0 +1,8 @@
+{
+  "region": "ap-south-1",
+  "userPoolId": "ap-south-1_XXXXXXXXX",
+  "userPoolClientId": "xxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "apiUrl": "https://xxxxxxxx.lambda-url.ap-south-1.on.aws/api",
+  "appName": "Office Attendance",
+  "officeTz": "Asia/Kolkata"
+}
