@@ -28,25 +28,6 @@ jobs:
       - run: ruff check backend
       - run: pytest backend --cov=attendance --cov-fail-under=85
 
-  frontend:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: frontend
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - run: npm ci --no-audit --no-fund
-      - run: npx ng lint
-      - run: npx ng test --no-watch --no-progress
-      - run: npx ng build --configuration production
-
   infra:
     runs-on: ubuntu-latest
     steps:

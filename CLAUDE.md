@@ -8,7 +8,10 @@ runs every phase in order.
 
 ## 1. What we are building
 
-An office attendance web app.
+An office attendance web app, split across **two GitHub repos** (decided 2026-12-02):
+`office-attendance-backend` (this one: backend, infra, bootstrap, admin scripts) and
+`office-attendance-frontend` (Angular site only; it deploys to the S3 bucket owned by the backend stack
+using its own least-privilege OIDC role). A feature touching both is two PRs, backend merged first.
 
 1. **Login with mandatory MFA**
    - Factor 1: username (user_id) + password.
@@ -17,8 +20,8 @@ An office attendance web app.
      secret, the app shows a QR code, the user's authenticator app produces 6-digit codes.
    - Email OTP and SMS are deliberately NOT used (they are not free). Do not add them.
    - Users can re-enrol a new phone from Settings; an admin can reset a user's authenticator
-     if they lose their phone (`scripts/reset-mfa.sh`).
-   - No self sign-up. An admin creates users (office app). New users get a temporary
+     if they lose their phone (admin **Users** page in the app; `scripts/reset-mfa.sh` is the fallback).
+   - No self sign-up. An admin creates users from the app's **Users** page (fallback: `scripts/create-user.sh`, needed for the first admin). New users get a temporary
      password by email and must set a new one on first login.
 2. **Attendance**: after login, a user can **Sign In** (start of day) and **Sign Out**
    (end of day) — one of each per calendar day, timestamped by the server, never the browser.
@@ -41,7 +44,7 @@ An office attendance web app.
 | Frontend | **Angular** (latest stable, standalone components, signals) + **aws-amplify v6 (Auth only)** | Built in CI, uploaded to the S3 website bucket. |
 | Frontend delivery | **S3 static website hosting** (public-read objects, HTTP only) | Owner's decision, see §2.1. CSP is injected as a `<meta>` tag at deploy. |
 | CI | **GitHub Actions** (`ci.yml`) | Lint + tests on every PR; required by branch protection on `main`. |
-| CD | **GitHub Actions** (`deploy.yml`) on push to `main` | Assumes the deploy role via **OIDC** (no stored AWS keys), runs `scripts/deploy-backend.sh` (package + `sam deploy`) then `scripts/deploy-frontend.sh` (`ng build`, CSP, `s3 sync`). CodeBuild was dropped on 2026-12-01 (owner's choice): the account's CodeBuild quota was 0, and Actions minutes are free for public repos. |
+| CD | **GitHub Actions** (`deploy.yml`) on push to `main` | Assumes the deploy role via **OIDC** (no stored AWS keys), runs `scripts/deploy-backend.sh` (package + `sam deploy`). The frontend repo has its own `deploy.yml` → `scripts/deploy.sh` (`ng build`, CSP, `s3 sync`) using the separate `FrontendDeployRole`. CodeBuild was dropped on 2026-12-01 (owner's choice): the account's CodeBuild quota was 0, and Actions minutes are free for public repos. |
 | One-time bootstrap | `infra/bootstrap.yaml` (CloudFormation) | GitHub OIDC provider, GitHub deploy role (trusts GitHub's immutable `repo:OWNER@ID/REPO@ID:ref:refs/heads/main` subject), budget alarm. Deployed once with `scripts/deploy-bootstrap.sh`. |
 
 ### 2.1 Hosting decision: S3 website over HTTP (no CloudFront)
@@ -88,12 +91,11 @@ Every resource must sit inside an AWS **always-free** allowance:
 │   ├── src/attendance/      # handlers, service, repository, time utils, http responses
 │   ├── tests/               # pytest + moto
 │   └── requirements-dev.txt
-├── frontend/                # Angular workspace
+│                            # (frontend/ moved to the separate office-attendance-frontend repo)
 └── scripts/
     ├── preflight.sh
     ├── create-user.sh       # admin creates an employee
     ├── reset-mfa.sh         # admin resets a lost authenticator
-    ├── write-frontend-config.sh
     └── e2e_smoke.py         # full login+MFA+attendance smoke test with a throwaway user
 ```
 
@@ -115,17 +117,25 @@ method + path (Function URL event format = API Gateway payload v2).
 | POST | `/attendance/sign-out` | Conditional update (`attribute_exists(signInAt) AND attribute_not_exists(signOutAt)`). Sets `signOutAt`, `workedMinutes`. 200, **409** if not signed in or already signed out. |
 | GET | `/attendance/history?from=YYYY-MM-DD&to=YYYY-MM-DD` | Caller's records, max 62-day range, validated. |
 | GET | `/admin/attendance?date=YYYY-MM-DD` | 403 unless `admins` in `cognito:groups`. Queries GSI `byDate`. |
+| GET | `/admin/users` | Admin only. Lists pool users (+ `isAdmin`, status). |
+| POST | `/admin/users` | Admin only. `{username,email,isAdmin?}` → `AdminCreateUser` (invite email). 409 if the user exists. |
+| POST | `/admin/users/resend-invite` | Admin only. `{username}`; only while the user is still `FORCE_CHANGE_PASSWORD`. |
+| POST | `/admin/users/reset-mfa` | Admin only. `{username}`; removes the authenticator, sets a one-time password (returned once), global sign-out. Cannot target yourself. |
 
 Item shape: `userId, workDate, username, signInAt, signOutAt?, workedMinutes?, tz, createdAt`.
 Errors are JSON `{ "error": { "code": "...", "message": "..." } }`. No stack traces to clients.
-Lambda IAM: only `GetItem/PutItem/UpdateItem/Query` on the table (and its GSI for the admin function).
+Lambda IAM: only `GetItem/PutItem/UpdateItem/Query` on the table (and its GSI for the admin function), plus the
+nine `cognito-idp` admin actions in `template.yaml` (`ManageUsersInPool`) scoped to this user pool; the same list is
+allowed by the permissions boundary in `bootstrap.yaml`.
 
 ---
 
 ## 5. Frontend contract
 
 Routes: `/login`, `/mfa` (setup + challenge), `/new-password`, `/dashboard`, `/history`,
-`/settings`, `/admin` (admins only). Functional route guards for auth and admin.
+`/settings`, `/admin` (admins only), `/admin/users` (admins only: invite, resend invite, reset
+authenticator). Functional route guards for auth and admin. This section describes the app in the
+**frontend repo** (`office-attendance-frontend`).
 
 The login flow is a small state machine over Amplify v6 `signIn` / `confirmSignIn`
 `nextStep.signInStep` values. Handle at least:

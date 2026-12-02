@@ -1,7 +1,9 @@
 # Runbook — Office Attendance
 
 Everything runs in AWS account `053578820578`, region `ap-south-1` (Mumbai).
-Commands below run from the repo root in Git Bash, with your AWS profile set in `project.env`.
+This is the **backend** repo (Cognito, Lambda API, DynamoDB, S3 bucket, CI/CD roles). The Angular site is in the
+separate **office-attendance-frontend** repo. Commands below run from this repo's root in Git Bash, with your AWS
+profile set in `project.env`.
 
 ## URLs
 
@@ -9,7 +11,8 @@ Commands below run from the repo root in Git Bash, with your AWS profile set in 
 |---|---|
 | App (for employees) | http://office-attendance-site-053578820578.s3-website.ap-south-1.amazonaws.com |
 | API (called by the app) | https://zdoepgcm3jtpuiyr3dmnaowsv40gwyia.lambda-url.ap-south-1.on.aws/api |
-| Code + deploys | https://github.com/Tarak2903/office-attendance (Actions tab) |
+| Backend code + deploys | https://github.com/Tarak2903/office-attendance-backend (Actions tab) |
+| Frontend code + deploys | https://github.com/Tarak2903/office-attendance-frontend (Actions tab) |
 
 > The app is served over **HTTP** (S3 website hosting, chosen to avoid waiting for CloudFront account
 > verification). Logins and API calls are encrypted, but the page itself is not: ask staff to use it
@@ -18,7 +21,14 @@ Commands below run from the repo root in Git Bash, with your AWS profile set in 
 
 ## People
 
-**Add an employee** — Cognito emails them a temporary password (check spam; ~50 emails/day limit):
+**Day to day, use the app:** sign in as an admin → **Users**. There you can invite an employee (optionally as admin),
+resend an expired invite, and reset a lost authenticator (the one-time password is shown once, on screen). No
+scripts needed.
+
+The scripts and CLI commands below are the **fallback** — needed for the very first admin (nobody can sign in yet),
+or if the app is down.
+
+**Add an employee (script)** — Cognito emails them a temporary password (check spam; ~50 emails/day limit):
 ```bash
 bash scripts/create-user.sh <user-id> <email>            # regular employee
 bash scripts/create-user.sh <user-id> <email> --admin    # can see the daily report
@@ -33,7 +43,7 @@ aws cognito-idp admin-remove-user-from-group --user-pool-id $POOL --username <us
 ```
 Group changes apply within 30 minutes (access-token lifetime) or at their next sign-in.
 
-**Lost phone** — removes their authenticator, replaces their password with a one-time password, and
+**Lost phone** (app: Users → *Reset authenticator*; script below) — removes their authenticator, replaces their password with a one-time password, and
 signs them out everywhere. The one-time password is printed in **your** terminal: give it to them in
 person or by phone (not by email/chat). At login they set a new password and scan a new QR code.
 ```bash
@@ -61,13 +71,18 @@ aws cognito-idp admin-user-global-sign-out --user-pool-id ap-south-1_3t0QUhkAt -
 
 ## Deploying
 
-- **Normal path:** open a PR → CI (`backend`, `frontend`, `infra`) must pass → squash-merge →
-  `Deploy` workflow runs automatically (GitHub Actions → OIDC → `deploy-backend.sh` → `deploy-frontend.sh`).
-  Docs-only changes don't deploy.
+Two repos, two independent pipelines:
+
+- **Backend repo (this one):** open a PR → CI (`backend`, `infra`) must pass → squash-merge → `Deploy` workflow
+  (GitHub Actions → OIDC → `deploy-backend.sh`). Changes the API, Cognito, DynamoDB, IAM.
+- **Frontend repo:** same flow with its own CI (`frontend`) and `Deploy` workflow (→ `scripts/deploy.sh`), using a
+  separate, least-privilege role that can only read the stack outputs and write to the site bucket.
+- A feature that needs both (like the Users page) is two PRs: merge/deploy the **backend first**.
+- Docs-only changes don't deploy.
 - **Manual re-deploy:** GitHub → Actions → Deploy → *Run workflow*, or `gh workflow run deploy.yml --ref main`.
-- **From a laptop:** `bash scripts/deploy-backend.sh && bash scripts/deploy-frontend.sh`.
+- **From a laptop:** `bash scripts/deploy-backend.sh` here; `bash scripts/deploy.sh` in the frontend repo.
 - **Roll back:** `git revert <bad-commit>` in a PR and merge (preferred), or check out the last good commit
-  locally and run the two deploy scripts. DynamoDB data and users are never touched by a deploy.
+  locally and run that repo's deploy script. DynamoDB data and users are never touched by a deploy.
 
 ## Checking health
 

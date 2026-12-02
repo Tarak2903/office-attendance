@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One-time: deploy the CI/CD bootstrap stack (GitHub OIDC provider, deploy role, budget).
 source "$(dirname "$0")/lib.sh"
-load_env PROJECT_NAME AWS_REGION GITHUB_OWNER GITHUB_REPO BUDGET_LIMIT_USD BUDGET_ALERT_EMAIL
+load_env PROJECT_NAME AWS_REGION GITHUB_OWNER GITHUB_REPO FRONTEND_GITHUB_REPO BUDGET_LIMIT_USD BUDGET_ALERT_EMAIL
 
 EXISTING="$(aws iam list-open-id-connect-providers "${AWS_PROFILE_ARGS[@]}" \
   --query "OpenIDConnectProviderList[?ends_with(Arn, 'token.actions.githubusercontent.com')].Arn | [0]" \
@@ -15,10 +15,16 @@ if [[ -n "$EXISTING" ]] && aws cloudformation describe-stack-resource "${AWS_PRO
 fi
 
 # GitHub's OIDC subject prefix (immutable "owner@id/repo@id" form on new repos). Needs `gh auth login`.
-SUB_PREFIX="$(gh api "repos/$GITHUB_OWNER/$GITHUB_REPO/actions/oidc/customization/sub" \
-  --jq '.sub_claim_prefix // empty' 2>/dev/null || true)"
-SUB_PREFIX="${SUB_PREFIX:-repo:$GITHUB_OWNER/$GITHUB_REPO}"
-echo "OIDC subject: $SUB_PREFIX:ref:refs/heads/main"
+sub_prefix() { # sub_prefix <repo>
+  local p
+  p="$(gh api "repos/$GITHUB_OWNER/$1/actions/oidc/customization/sub" \
+    --jq '.sub_claim_prefix // empty' 2>/dev/null || true)"
+  echo "${p:-repo:$GITHUB_OWNER/$1}"
+}
+SUB_PREFIX="$(sub_prefix "$GITHUB_REPO")"
+FE_SUB_PREFIX="$(sub_prefix "$FRONTEND_GITHUB_REPO")"
+echo "Backend OIDC subject:  $SUB_PREFIX:ref:refs/heads/main"
+echo "Frontend OIDC subject: $FE_SUB_PREFIX:ref:refs/heads/main"
 
 aws cloudformation deploy "${AWS_PROFILE_ARGS[@]}" --region "$AWS_REGION" \
   --stack-name "${PROJECT_NAME}-bootstrap" \
@@ -28,6 +34,7 @@ aws cloudformation deploy "${AWS_PROFILE_ARGS[@]}" --region "$AWS_REGION" \
   --parameter-overrides \
     "ProjectName=$PROJECT_NAME" \
     "GitHubSubjectPrefix=$SUB_PREFIX" \
+    "FrontendGitHubSubjectPrefix=$FE_SUB_PREFIX" \
     "BudgetLimitUsd=$BUDGET_LIMIT_USD" \
     "BudgetAlertEmail=$BUDGET_ALERT_EMAIL" \
     "ExistingOidcProviderArn=$EXISTING"
