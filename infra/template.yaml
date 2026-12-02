@@ -225,6 +225,19 @@ Resources:
               Effect: Allow
               Action: [dynamodb:Query]
               Resource: !Sub ${AttendanceTable.Arn}/index/byDate
+            - Sid: ManageUsersInPool # admin "Users" page: invite, list, reset authenticator
+              Effect: Allow
+              Action:
+                - cognito-idp:AdminCreateUser
+                - cognito-idp:AdminGetUser
+                - cognito-idp:AdminAddUserToGroup
+                - cognito-idp:ListUsers
+                - cognito-idp:ListUsersInGroup
+                - cognito-idp:AdminDeleteSoftwareToken
+                - cognito-idp:AdminSetUserMFAPreference
+                - cognito-idp:AdminSetUserPassword
+                - cognito-idp:AdminUserGlobalSignOut
+              Resource: !GetAtt UserPool.Arn
 
 Outputs:
   UserPoolId:

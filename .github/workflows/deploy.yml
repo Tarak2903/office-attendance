@@ -1,11 +1,11 @@
 name: Deploy
 
 # Merge to main -> GitHub Actions assumes the AWS deploy role via OIDC (no stored AWS keys)
-# and runs the same deploy scripts a developer runs locally.
+# and deploys the backend stack. The Angular site lives in the separate frontend repository.
 #
-# Supply-chain hygiene: every step that runs third-party code (npm install scripts, pip, the
-# Angular build) happens BEFORE AWS credentials exist in the job. Actions are pinned to commit
-# SHAs because this job can mint AWS credentials.
+# Supply-chain hygiene: every step that runs third-party code (pip) happens BEFORE AWS
+# credentials exist in the job. Actions are pinned to commit SHAs because this job can mint
+# AWS credentials.
 on:
   push:
     branches: [main]
@@ -29,7 +29,6 @@ jobs:
       PROJECT_NAME: ${{ vars.PROJECT_NAME }}
       OFFICE_TZ: ${{ vars.OFFICE_TZ }}
       SAM_CLI_TELEMETRY: "0"
-      NG_CLI_ANALYTICS: "false"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,22 +38,11 @@ jobs:
         with:
           python-version: "3.13"
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
       - uses: aws-actions/setup-sam@341eee193f458fa5aae5d52c94b0c5cf3a1c5a52 # v3
         with:
           use-installer: true
 
       # ---- no AWS credentials yet ----
-      - name: Build frontend
-        run: |
-          npm ci --prefix frontend --no-audit --no-fund
-          (cd frontend && npx ng build --configuration production)
-
       - name: Package backend (hash-pinned arm64 wheels)
         run: bash scripts/package-backend.sh
 
@@ -68,15 +56,10 @@ jobs:
       - name: Deploy backend (SAM)
         run: bash scripts/deploy-backend.sh --skip-package
 
-      - name: Publish frontend (S3 website)
-        run: bash scripts/deploy-frontend.sh --skip-build
-
       - name: Summary
         run: |
           {
             echo "### Deployed ✅"
-            echo ""
-            echo "App: ${{ vars.SITE_URL }}"
             echo ""
             echo "Commit: \`$GITHUB_SHA\`"
           } >> "$GITHUB_STEP_SUMMARY"

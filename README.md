@@ -1,4 +1,9 @@
-# Office Attendance — Claude Code build kit
+# Office Attendance — backend repo
+
+> **Two repositories.** This one holds the backend (Python Lambda, Cognito, DynamoDB, S3 bucket, CI/CD roles).
+> The Angular site lives in **office-attendance-frontend**. Admins manage users (invite, resend, reset a lost
+> authenticator) from the app's **Users** page, so `scripts/create-user.sh` / `reset-mfa.sh` are only a fallback
+> (e.g. creating the very first admin). The build-kit notes below pre-date the split.
 
 Drop these files into an empty folder, fill in one config file, and Claude Code builds,
 deploys and wires up CI/CD for the whole app.
@@ -62,6 +67,7 @@ confirm the AWS Budgets email, and do the final browser test (scan the QR with G
 If you close the terminal midway, run `/build-all` again — it reads `docs/PROGRESS.md` and resumes.
 
 ## Lost phone?
-An admin runs `scripts/reset-mfa.sh <username>`; that user scans a fresh QR at next login.
+An admin opens **Users → Reset authenticator** in the app (or runs `scripts/reset-mfa.sh <username>`); that user
+scans a fresh QR at next login.
 Tip for users: Google Authenticator can back up codes to their Google account, so a new phone
 restores them automatically.

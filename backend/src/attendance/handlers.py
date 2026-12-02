@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
+import boto3
+
+from .admin_users import UserAdmin
 from .auth import verify_access_token
 from .repository import AttendanceRepository
 from .responses import ApiError, error_response, json_response
@@ -17,27 +22,66 @@ from .service import AttendanceService, User
 logger = logging.getLogger("attendance")
 logger.setLevel(logging.INFO)
 
-Route = Callable[[AttendanceService, User, dict[str, str]], tuple[int, Any]]
+MAX_BODY_BYTES = 4096
 
 
-def _today(svc: AttendanceService, user: User, query: dict[str, str]) -> tuple[int, Any]:
-    return 200, svc.today(user)
+@dataclass
+class Request:
+    user: User
+    query: dict[str, str]
+    raw_body: str = ""
+
+    def json(self) -> dict[str, Any]:
+        if len(self.raw_body) > MAX_BODY_BYTES:
+            raise ApiError(413, "BODY_TOO_LARGE", "Request body is too large")
+        if not self.raw_body.strip():
+            return {}
+        try:
+            data = json.loads(self.raw_body)
+        except ValueError:
+            raise ApiError(400, "INVALID_BODY", "Request body must be valid JSON") from None
+        if not isinstance(data, dict):
+            raise ApiError(400, "INVALID_BODY", "Request body must be a JSON object")
+        return data
 
 
-def _sign_in(svc: AttendanceService, user: User, query: dict[str, str]) -> tuple[int, Any]:
-    return 201, svc.sign_in(user)
+Route = Callable[[Request], tuple[int, Any]]
 
 
-def _sign_out(svc: AttendanceService, user: User, query: dict[str, str]) -> tuple[int, Any]:
-    return 200, svc.sign_out(user)
+def _today(r: Request) -> tuple[int, Any]:
+    return 200, _service().today(r.user)
 
 
-def _history(svc: AttendanceService, user: User, query: dict[str, str]) -> tuple[int, Any]:
-    return 200, svc.history(user, query.get("from"), query.get("to"))
+def _sign_in(r: Request) -> tuple[int, Any]:
+    return 201, _service().sign_in(r.user)
 
 
-def _admin(svc: AttendanceService, user: User, query: dict[str, str]) -> tuple[int, Any]:
-    return 200, svc.admin_report(user, query.get("date"))
+def _sign_out(r: Request) -> tuple[int, Any]:
+    return 200, _service().sign_out(r.user)
+
+
+def _history(r: Request) -> tuple[int, Any]:
+    return 200, _service().history(r.user, r.query.get("from"), r.query.get("to"))
+
+
+def _admin(r: Request) -> tuple[int, Any]:
+    return 200, _service().admin_report(r.user, r.query.get("date"))
+
+
+def _list_users(r: Request) -> tuple[int, Any]:
+    return 200, _user_admin().list_users(r.user)
+
+
+def _create_user(r: Request) -> tuple[int, Any]:
+    return 201, _user_admin().create_user(r.user, r.json())
+
+
+def _resend_invite(r: Request) -> tuple[int, Any]:
+    return 200, _user_admin().resend_invite(r.user, r.json())
+
+
+def _reset_mfa(r: Request) -> tuple[int, Any]:
+    return 200, _user_admin().reset_mfa(r.user, r.json())
 
 
 ROUTES: dict[tuple[str, str], Route] = {
@@ -46,6 +90,10 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/api/attendance/sign-out"): _sign_out,
     ("GET", "/api/attendance/history"): _history,
     ("GET", "/api/admin/attendance"): _admin,
+    ("GET", "/api/admin/users"): _list_users,
+    ("POST", "/api/admin/users"): _create_user,
+    ("POST", "/api/admin/users/resend-invite"): _resend_invite,
+    ("POST", "/api/admin/users/reset-mfa"): _reset_mfa,
 }
 _KNOWN_PATHS = {path for _, path in ROUTES}
 
@@ -57,6 +105,10 @@ def _env(name: str) -> str:
 def _service() -> AttendanceService:
     repo = AttendanceRepository.from_table_name(_env("TABLE_NAME"))
     return AttendanceService(repo, _env("OFFICE_TZ") or "Asia/Kolkata")
+
+
+def _user_admin() -> UserAdmin:
+    return UserAdmin(boto3.client("cognito-idp"), _env("USER_POOL_ID"))
 
 
 def _log(**fields: Any) -> None:
@@ -84,7 +136,13 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             if path in _KNOWN_PATHS:
                 raise ApiError(405, "METHOD_NOT_ALLOWED", "Method not allowed")
             raise ApiError(404, "NOT_FOUND", "Not found")
-        status, body = route(_service(), user, query)
+        body_text = event.get("body") or ""
+        if event.get("isBase64Encoded"):
+            try:
+                body_text = base64.b64decode(body_text, validate=True).decode("utf-8", "replace")
+            except ValueError:
+                raise ApiError(400, "INVALID_BODY", "Request body is not valid") from None
+        status, body = route(Request(user, query, body_text))
         response = json_response(status, body)
     except ApiError as err:
         response = error_response(err.status, err.code, err.message)

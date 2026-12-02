@@ -95,3 +95,19 @@
   - LOW: narrowed site-bucket S3 actions, `persist-credentials: false`, anti-framing guard in main.ts.
   - Accepted LOW: username in API logs (7-day retention, useful audit trail).
 - `docs/RUNBOOK.md`: URLs, user admin, lost phone, forgot password, deploy/rollback, logs, kill switch, cost, teardown.
+
+## Admin Users page + two-repo split (2026-12-02)
+- **Admin user management in the app** (no more running scripts): new backend routes `GET/POST /api/admin/users`,
+  `POST /api/admin/users/resend-invite`, `POST /api/admin/users/reset-mfa` (`backend/src/attendance/admin_users.py`,
+  admin-only, cannot reset yourself, one-time password returned once). Lambda role gets nine `cognito-idp` admin
+  actions scoped to the pool; the permissions boundary allows the same list. Frontend: `/admin/users` page.
+  `scripts/create-user.sh` / `reset-mfa.sh` stay as a fallback (first admin).
+- **Two repos:** `office-attendance-backend` (this repo, renamed from `office-attendance`) and
+  `office-attendance-frontend` (history preserved via `git subtree split`). The frontend has its own CI and Deploy
+  workflow and a separate least-privilege role `office-attendance-github-deploy-frontend` (read stack outputs +
+  write the site bucket only), created by the bootstrap stack.
+- **You must do (once), in this order:**
+  1. `bash scripts/deploy-bootstrap.sh` (adds the frontend role, updates the boundary).
+  2. Set the frontend repo variables (`AWS_REGION`, `AWS_DEPLOY_ROLE_ARN` = `FrontendDeployRoleArn` output,
+     `PROJECT_NAME`, `OFFICE_TZ`, `SITE_URL`), then push the frontend repo's `main`.
+  3. Merge the backend PR (deploys the new API), then the frontend repo deploys the Users page.

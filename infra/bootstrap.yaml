@@ -16,6 +16,11 @@ Parameters:
       OIDC sub prefix GitHub issues for this repo. New repos use the immutable form
       repo:OWNER@OWNER_ID/REPO@REPO_ID (rename-proof); scripts/deploy-bootstrap.sh reads it from
       GET /repos/{owner}/{repo}/actions/oidc/customization/sub.
+  FrontendGitHubSubjectPrefix:
+    Type: String
+    Description: >-
+      Same as GitHubSubjectPrefix but for the separate frontend repository. That repo gets its
+      own role that can only read stack outputs and publish to the site bucket.
   BudgetLimitUsd:
     Type: Number
     Default: 5
@@ -54,6 +59,19 @@ Resources:
             Resource:
               - !Sub arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ProjectName}-Attendance
               - !Sub arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ProjectName}-Attendance/index/*
+          - Sid: ManageUsersInPool
+            Effect: Allow
+            Action:
+              - cognito-idp:AdminCreateUser
+              - cognito-idp:AdminGetUser
+              - cognito-idp:AdminAddUserToGroup
+              - cognito-idp:ListUsers
+              - cognito-idp:ListUsersInGroup
+              - cognito-idp:AdminDeleteSoftwareToken
+              - cognito-idp:AdminSetUserMFAPreference
+              - cognito-idp:AdminSetUserPassword
+              - cognito-idp:AdminUserGlobalSignOut
+            Resource: !Sub arn:${AWS::Partition}:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/*
           - Sid: OwnLogsOnly
             Effect: Allow
             Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents]
@@ -234,6 +252,46 @@ Resources:
                 Action: logs:DescribeLogGroups
                 Resource: "*"
 
+  # The frontend lives in its own repository and can only publish the site: read the app stack's
+  # outputs (bucket, API URL, pool IDs) and write objects to the site bucket. Nothing else.
+  FrontendDeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${ProjectName}-github-deploy-frontend
+      Description: Assumed by the frontend repo's GitHub Actions (main branch only) to publish the site
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If
+                - CreateOidcProvider
+                - !Ref GitHubOidcProvider
+                - !Ref ExistingOidcProviderArn
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub ${FrontendGitHubSubjectPrefix}:ref:refs/heads/main
+      Policies:
+        - PolicyName: publish-site
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadAppStackOutputs
+                Effect: Allow
+                Action: [cloudformation:DescribeStacks]
+                Resource: !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${ProjectName}-app/*
+              - Sid: SiteBucketList
+                Effect: Allow
+                Action: [s3:ListBucket, s3:GetBucketLocation]
+                Resource: !Sub arn:${AWS::Partition}:s3:::${ProjectName}-site-${AWS::AccountId}
+              - Sid: SiteBucketObjects
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+                Resource: !Sub arn:${AWS::Partition}:s3:::${ProjectName}-site-${AWS::AccountId}/*
+
   # ------------------------------------------------------------------ Cost guardrail
   MonthlyBudget:
     Type: AWS::Budgets::Budget
@@ -274,5 +332,7 @@ Resources:
 Outputs:
   DeployRoleArn:
     Value: !GetAtt GitHubDeployRole.Arn
+  FrontendDeployRoleArn:
+    Value: !GetAtt FrontendDeployRole.Arn
   LambdaBoundaryArn:
     Value: !Ref LambdaBoundary
